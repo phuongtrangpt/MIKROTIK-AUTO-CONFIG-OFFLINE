@@ -17,16 +17,18 @@ for(const [count,mode] of [[1,'pcc'],[2,'failover'],[2,'pcc']]) {
   assert.match(result.script,/action=masquerade/);
  });
 }
-test('remote WinBox opt-in precedes WAN drop',()=>{
+test('remote WinBox 8291 always open and precedes WAN drop',()=>{
  const script=C.render(state(1,'pcc',true)).script;
- assert.ok(script.includes('Explicit remote WinBox'));
- assert.ok(script.indexOf('Explicit remote WinBox')<script.indexOf('Bootstrap block WAN management'));
+ assert.ok(script.includes('WinBox always open'));
+ assert.ok(script.indexOf('WinBox always open')<script.indexOf('Bootstrap block WAN management'));
  assert.match(script,/winbox disabled=no address=0\.0\.0\.0\/0/);
 });
-test('remote WinBox off by default',()=>{
+test('remote WinBox off by default, 8291 still accepted before drop',()=>{
  const script=C.render(state(1,'pcc')).script;
- assert.ok(!script.includes('Explicit remote WinBox'));
- assert.match(script,/winbox disabled=no address=192\.168\.1\.0\/24/);
+ assert.ok(script.includes('WinBox always open'));
+ assert.ok(script.indexOf('WinBox always open')<script.indexOf('Bootstrap block WAN management'));
+ assert.ok(script.indexOf('WinBox always open')<script.indexOf('Drop all other input'));
+ assert.match(script,/winbox disabled=no address=0\.0\.0\.0\/0/);
 });
 
 test('mixed DHCP/static WANs use distinct fallback priorities', () => {
@@ -47,7 +49,8 @@ test('remote WinBox sources and failover reply routing preserve selected access'
   assert.deepEqual(errors, []);
   assert.doesNotMatch(script,/per-connection-classifier/);
   assert.match(script,/list=AUTO-WINBOX address=198\.51\.100\.2\/32/);
-  assert.match(script,/winbox disabled=no address=192\.168\.1\.0\/24,198\.51\.100\.2\/32,203\.0\.113\.16\/28/);
+  assert.match(script,/action=accept protocol=tcp dst-port=8291 comment="WinBox always open"/);
+  assert.ok(script.indexOf('action=accept protocol=tcp dst-port=8291')<script.indexOf('Drop all other input'));
   assert.match(script,/in-interface=pppoe-WAN2 connection-state=new connection-mark=no-mark dst-address-type=local protocol=tcp dst-port=8291/);
   assert.match(script,/chain=output[^\r\n]*connection-mark=cm_WAN2[^\r\n]*new-routing-mark=rt_WAN2/);
   s.system.remoteWinboxSources += ',bad-address';

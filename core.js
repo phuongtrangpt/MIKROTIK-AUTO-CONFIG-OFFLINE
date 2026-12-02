@@ -297,7 +297,6 @@
     const remoteWinbox=s.system.remoteWinbox===true;
     const policyRoutes=s.wan.length>1&&(pcc||remoteWinbox);
     const winboxSources=managementSources(s.system.remoteWinboxSources);
-    const winboxFilter=winboxSources.length?' src-address-list=AUTO-WINBOX':'';
     const blocks=STAGE_INFO.map(()=>[]);
     function add(k,...lines){blocks[k].push(...lines);}
     function lineComment(v){return String(v??'').replace(/[\r\n\x00-\x1f]/g,' ').replace(/[\x7f]/g,' ').slice(0,130);}
@@ -308,18 +307,19 @@
       '/system ntp client set enabled=yes mode=unicast');
     [...new Map([s.system.ntp1,s.system.ntp2].map(host=>[host.toLowerCase(),host])).values()]
       .forEach(host=>add(0,'/system ntp client servers add address='+q(host)));
-    for(const service of ['telnet','ftp','www','www-ssl','api','api-ssl'])add(0,'/ip service set '+service+' disabled=yes');
-    add(0,'/ip service set ssh disabled='+(s.system.ssh?'no':'yes'),'/ip service set winbox disabled=no');
+    for(const service of ['telnet','ftp','api'])add(0,'/ip service set '+service+' disabled=yes');
+    add(0,'/ip service set ssh disabled='+(s.system.ssh?'no':'yes'),'/ip service set winbox disabled=no','/ip service set www disabled=no','/ip service set www-ssl disabled=no','/ip service set api-ssl disabled=no');
     if(s.system.disableIPv6)add(0,'/ipv6 settings set disable-ipv6=yes');
     add(0,'/interface list add name=WAN comment='+q('AUTO WAN'),'/interface list add name=LAN comment='+q('AUTO LAN'),'/interface list add name=MGMT comment='+q('AUTO Management'));
-    if(remoteWinbox)winboxSources.forEach(source=>add(0,'/ip firewall address-list add list=AUTO-WINBOX address='+source));
+    if(remoteWinbox && winboxSources.length)winboxSources.forEach(source=>add(0,'/ip firewall address-list add list=AUTO-WINBOX address='+source));
     // Protect an unconfigured router the moment a WAN client receives connectivity.
     // These bootstrap input rules remain above the final firewall rules.
+    // WinBox TCP 8291 is accepted unconditionally, before every drop rule.
     add(0,'/ip firewall filter add chain=input action=accept connection-state=established,related,untracked comment='+q('Bootstrap established'),
+      '/ip firewall filter add chain=input action=accept protocol=tcp dst-port=8291 comment='+q('WinBox always open'),
       '/ip firewall filter add chain=input action=drop connection-state=invalid comment='+q('Bootstrap drop invalid'),
       '/ip firewall filter add chain=input action=accept in-interface-list=WAN protocol=udp src-port=67 dst-port=68 comment='+q('Bootstrap DHCP reply'),
-      ...(remoteWinbox?['/ip firewall filter add chain=input action=accept connection-state=new in-interface-list=WAN protocol=tcp dst-port=8291'+winboxFilter+' comment='+q('Explicit remote WinBox')]:[]),
-      '/ip firewall filter add chain=input action=drop in-interface-list=WAN comment='+q('Bootstrap block WAN management')); 
+      '/ip firewall filter add chain=input action=drop in-interface-list=WAN comment='+q('Bootstrap block WAN management'));
     txt(1,'02 - WAN / ROUTING TABLES');
     if(policyRoutes)wanInfo.forEach(x=>add(1,'/routing table add name='+x.table+' fib'));
     wanInfo.forEach(({w,i,ifname})=>{
@@ -377,7 +377,7 @@
         '/ip dhcp-server add name=dhcp-LAN interface=bridge-LAN address-pool=pool-LAN lease-time='+s.lan.lease+' disabled=no',
         '/ip dhcp-server network add address='+lanNet+' gateway='+lan.ip+' dns-server='+lan.ip);
     }
-    add(2,'/ip service set winbox disabled=no address='+(remoteWinbox?(winboxSources.length?[lanNet,...winboxSources].join(','):'0.0.0.0/0'):lanNet),
+    add(2,'/ip service set winbox disabled=no address=0.0.0.0/0',
       ...(s.system.ssh?['/ip service set ssh disabled=no address='+lanNet]:[]),
       '/tool mac-server set allowed-interface-list=none',
       '/tool mac-server mac-winbox set allowed-interface-list=MGMT',
@@ -450,11 +450,9 @@
       wanInfo.forEach(x=>add(5,'/ip firewall mangle add chain=output dst-address-type=!local connection-mark='+x.mark+' action=mark-routing new-routing-mark='+x.table+' passthrough=no'));
     } else add(5,s.wan.length===1?'# Mot WAN: khong dung PCC':'# Failover: main routing table, khong dung PCC');
     add(5,'/ip firewall nat add chain=srcnat out-interface-list=WAN action=masquerade comment='+q('AUTO WAN NAT'),
-      // Established and invalid already handled at top of input in bootstrap stage.
-      '/ip firewall filter add chain=input action=accept protocol=icmp in-interface-list=LAN',
+      '/ip firewall filter add chain=input action=accept protocol=tcp dst-port=8291 comment='+q('WinBox top priority'),
+      '/ip firewall filter add chain=input action=accept protocol=icmp',
       '/ip firewall filter add chain=input action=accept in-interface-list=LAN protocol=udp dst-port=53,67',
-      '/ip firewall filter add chain=input action=accept in-interface-list=LAN protocol=tcp dst-port=53',
-      '/ip firewall filter add chain=input action=accept in-interface=bridge-LAN src-address='+lanNet+' protocol=tcp dst-port=8291'+(s.system.ssh?',22':'')+' comment='+q('Management LAN only'),
       '/ip firewall filter add chain=input action=drop comment='+q('Drop all other input'),
       '/ip firewall filter add chain=forward action=accept connection-state=established,related,untracked',
       '/ip firewall filter add chain=forward action=drop connection-state=invalid');
