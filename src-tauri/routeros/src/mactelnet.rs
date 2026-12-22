@@ -273,13 +273,18 @@ fn is_prompt(line: &str) -> bool {
 }
 
 /// Lấy các dòng kết quả đứng trước dòng đánh dấu, bỏ phần router dội lại lệnh.
-fn output_before(text: &str, marker: &str) -> Option<String> {
+fn output_before(text: &str, marker: &str, sent: &str) -> Option<String> {
     let mut lines = Vec::new();
     for line in text.split(['\r', '\n']) {
         if line.trim() == marker {
             return Some(lines.join("\n"));
         }
-        if !line.trim().is_empty() && !line.contains("] > ") && !line.contains("__STUDIO") {
+        // Dòng dội lại có thể không kèm dấu nhắc, vì dấu nhắc đã nhận từ lượt trước.
+        if !line.trim().is_empty()
+            && line.trim() != sent.trim()
+            && !line.contains("] > ")
+            && !line.contains("__STUDIO")
+        {
             lines.push(line.trim_end());
         }
     }
@@ -526,7 +531,7 @@ impl Session {
         loop {
             self.pump()?;
             let text = String::from_utf8_lossy(&self.terminal.text).into_owned();
-            if let Some(output) = output_before(&text, &marker) {
+            if let Some(output) = output_before(&text, &marker, line) {
                 if self.terminal.at_prompt() {
                     return Ok(output);
                 }
@@ -654,10 +659,16 @@ mod tests {
     fn reads_only_output_lines_before_the_marker() {
         let text = "[admin@CHR] > :put 1\r\n1\r\n[admin@CHR] > :put (\"__STUDIO\" . \"_1_END__\")\r\n__STUDIO_1_END__\r\n";
         assert_eq!(
-            output_before(text, "__STUDIO_1_END__").as_deref(),
+            output_before(text, "__STUDIO_1_END__", ":put 1").as_deref(),
             Some("1")
         );
-        assert_eq!(output_before("1\r\n", "__STUDIO_1_END__"), None);
+        assert_eq!(output_before("1\r\n", "__STUDIO_1_END__", ""), None);
+        // Dạng gặp trên CHR 7.21.5: lệnh dội lại đứng một mình một dòng.
+        let bare = ":put (2)\r\n0\r\n__STUDIO_2_END__\r\n";
+        assert_eq!(
+            output_before(bare, "__STUDIO_2_END__", ":put (2)").as_deref(),
+            Some("0")
+        );
     }
 
     #[test]
