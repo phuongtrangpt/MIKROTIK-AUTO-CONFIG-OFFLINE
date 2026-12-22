@@ -1,6 +1,6 @@
 # Kế hoạch V2: Zero-Touch và Trung tâm quản trị
 
-Nhánh `develop/v2-tauri`. Trạng thái: thứ tự cài đặt 5 bước đã chốt; Giai đoạn 0 xong (commit `9cb8720`, CI xanh ngày 22/12/2026). Giai đoạn 1: đã có công cụ thử, đang kiểm trên CHR; router thật (RB951) chưa thử.
+Nhánh `develop/v2-tauri`. Trạng thái: thứ tự cài đặt 5 bước đã chốt; Giai đoạn 0 xong (commit `9cb8720`, CI xanh ngày 22/12/2026). Giai đoạn 1: đạt trên CHR 7.21.5; router thật (RB951) chưa thử.
 
 ## Phân hệ A: Cài đặt lần đầu (thứ tự đã chốt)
 
@@ -131,6 +131,8 @@ CI `chr` đang đỏ từ commit `6a559e8`.
 - Module: `src-tauri/routeros/src/mactelnet.rs`, `ecsrp5.rs`; công cụ `examples/mactelnet_spike.rs`.
 - CHR: `tests/chr/mactelnet.py` (job CI `mactelnet`).
 - Router thật: `tests/router/spike.ps1` (`check`, `execute-test`, `bridge-test`, `device-mode`).
+- Đã xác nhận trên CHR: đăng nhập EC-SRP5 và từ chối mật khẩu sai; `:execute` chạy tiếp sau khi đóng phiên, kể cả ở `mode=home`; đưa cổng đang kết nối vào bridge rồi vào lại được; `device-mode/update` gửi qua MAC-Telnet và xác nhận bằng ngắt điện.
+- Chưa xác nhận: gửi/nhận broadcast trên card mạng Windows, và mọi thứ trên phần cứng thật.
 
 ## Thiết bị thử nghiệm
 

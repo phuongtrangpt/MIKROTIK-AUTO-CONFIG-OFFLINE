@@ -14,6 +14,7 @@ param(
     [Parameter(Mandatory)][string]$RouterMac,
     [string]$Port,
     [string]$Adapter,
+    [ValidateSet('fetch=yes scheduler=yes', 'mode=home')][string]$Set = 'fetch=yes scheduler=yes',
     [string]$User = 'admin'
 )
 $ErrorActionPreference = 'Stop'
@@ -38,6 +39,7 @@ if ($Command -eq 'bridge-test' -and -not $Port) { throw 'bridge-test cần -Port
 
 $arguments = @($Command, '--bind', $address, '--local-mac', $wired[0].MacAddress, '--router-mac', $RouterMac, '--user', $User)
 if ($Port) { $arguments += @('--port', $Port) }
+if ($Command -eq 'device-mode') { $arguments += @('--set', $Set) }
 
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 $root = Split-Path (Split-Path $PSScriptRoot)
