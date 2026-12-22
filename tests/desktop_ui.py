@@ -133,7 +133,8 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         assert 'test-only' not in cache and 'Khách hàng A' in cache
         page.locator('#desktopVpn').click()
         page.locator('#studioVpnIp').fill('10.80.0.1/24')
-        page.locator('#studioVpnNetworks').fill('192.168.1.0/24')
+        # Bước 1 ở trên đã đổi LAN của dự án sang 192.168.10.1/24.
+        page.locator('#studioVpnNetworks').fill('192.168.10.0/24')
         page.locator('[data-peer="key"]').fill('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=')
         page.locator('[data-peer="ip"]').fill('10.80.0.2')
         page.locator('#studioVpnRender').click()

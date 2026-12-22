@@ -76,7 +76,9 @@ def power_cycle_for_device_mode(console, tool, setting, disk, qemu, tap):
 
 def lan_step(console, tool, tap):
     """Bước 1 của ứng dụng: LAN, DHCP, chứng chỉ và api-ssl, chạy khi router ở mode=home."""
-    tool.run('lan-apply', '--port', 'ether1', fails=True)
+    refused = tool.run('lan-apply', '--port', 'ether1', fails=True)
+    if 'Cổng ether1 là cổng WAN của dự án' not in refused:
+        raise AssertionError('lan-apply phải từ chối vì ether1 là cổng WAN')
     console.check('[:len [/interface bridge find]] = 0')
     tool.run('lan-apply', '--port', 'ether2')
     console.check('[:len [/interface bridge port find where bridge=bridge-LAN and interface=ether2]] = 1')
@@ -164,6 +166,8 @@ def main():
             tool.run('bridge-test', '--port', 'ether2')
             print('PASS :execute vẫn chạy khi scheduler bị device-mode tắt', flush=True)
 
+            # In tình trạng router ngay trước Bước 1 để biết mục nào còn sót nếu bị từ chối.
+            tool.run('precheck')
             lan_step(console, tool, args.tap)
 
             console = power_cycle_for_device_mode(console, tool, 'fetch=yes scheduler=yes',

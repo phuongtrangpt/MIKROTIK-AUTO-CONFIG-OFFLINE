@@ -10,7 +10,7 @@
 
 use crate::{
     mactelnet::{quote, Console, Result},
-    precheck::{precheck, tagged, tagged_with},
+    precheck::{precheck, tagged, tagged_with, Leftover},
 };
 use serde::{Deserialize, Serialize};
 use std::{net::Ipv4Addr, time::Duration};
@@ -423,6 +423,31 @@ pub fn classify(seen: &Observed) -> (Phase, Option<&'static str>) {
     }
 }
 
+/// Lý do từ chối cài đặt. Chỉ ghép nhãn do ứng dụng định nghĩa và số đếm, không chép
+/// chuỗi nào đọc từ router. `None` nghĩa là router đang trống.
+fn leftovers_refusal(leftovers: &[Leftover]) -> Option<String> {
+    let found: Vec<String> = leftovers
+        .iter()
+        .map(|item| format!("{}: {}", item.label, item.count))
+        .collect();
+    (!found.is_empty()).then(|| not_empty(&found.join(", ")))
+}
+
+fn phase_refusal(phase: Phase) -> Option<String> {
+    let reason = match phase {
+        Phase::NotStarted => return None,
+        Phase::Running => "Bước 1 đang chạy dở",
+        Phase::Failed => "Bước 1 lần trước bị lỗi",
+        Phase::Done => "Bước 1 đã hoàn tất",
+        Phase::Foreign => "có bridge-LAN hoặc chứng chỉ không do ứng dụng đánh dấu",
+    };
+    Some(not_empty(reason))
+}
+
+fn not_empty(reason: &str) -> String {
+    format!("Router không còn trống ({reason}). Reset No Default Configuration rồi kiểm tra lại.")
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Status {
     pub phase: Phase,
@@ -489,10 +514,11 @@ pub fn apply<C: Console>(
     if !report.version_ok {
         return Err("Cần RouterOS từ 7.17. Hãy nâng cấp router trước.".into());
     }
-    if !report.leftovers.is_empty() || classify(&observe(console)?).0 != Phase::NotStarted {
-        return Err(
-            "Router không còn trống. Reset No Default Configuration rồi kiểm tra lại.".into(),
-        );
+    if let Some(refusal) = leftovers_refusal(&report.leftovers) {
+        return Err(refusal);
+    }
+    if let Some(refusal) = phase_refusal(classify(&observe(console)?).0) {
+        return Err(refusal);
     }
     let plan = plan(request, &report.ports, connected_port, host).map_err(|e| e.join(" "))?;
     let text = script(&plan, mac, unix);
@@ -900,6 +926,29 @@ mod tests {
         assert!(apply(&mut fake, &request(), "ether1", &[], MAC, NOW).is_err());
         assert!(!fake.executed());
         assert!(apply(&mut fake, &request(), "ether3", &[], MAC, 0).is_err());
+    }
+
+    #[test]
+    fn refusal_names_what_is_left_on_the_router() {
+        let mut fake = Fake::new();
+        fake.leftovers = "2|0|0|0|0|1|0|0";
+        let error = run(&mut fake).unwrap_err();
+        assert!(error.contains("(Địa chỉ IP: 2, DHCP Client: 1)"), "{error}");
+        assert!(!fake.executed());
+
+        for (state, wanted) in [
+            ("0|0|0|0|0|0|0|0|0|0|0|1", "không do ứng dụng đánh dấu"),
+            ("1|0|0|1|0|0|0|0|0|0|0|0", "đang chạy dở"),
+            ("1|0|1|0|0|0|0|0|0|0|0|0", "lần trước bị lỗi"),
+        ] {
+            let mut fake = Fake::new();
+            fake.state = state;
+            let error = run(&mut fake).unwrap_err();
+            assert!(error.contains(wanted), "{error}");
+            assert!(!fake.executed());
+        }
+        assert!(phase_refusal(Phase::Done).unwrap().contains("đã hoàn tất"));
+        assert_eq!(phase_refusal(Phase::NotStarted), None);
     }
 
     #[test]
