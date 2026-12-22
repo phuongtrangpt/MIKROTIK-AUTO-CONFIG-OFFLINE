@@ -265,7 +265,12 @@ def run(image, qemu, scratch, mode):
         console.check('[/interface bridge get bridge-LAN vlan-filtering] = true')
         console.check('[:len [/ip dhcp-server find where name=dhcp-vlan10 and disabled=no]] = 1')
         console.check('[:len [/ppp secret find where name=lab-user and service=pppoe]] = 1')
-        console.check('[:len [/ip firewall filter find where comment="Explicit remote WinBox"]] = 1')
+        console.check('[:len [/ip firewall filter find where comment="WinBox always open"]] = 1')
+        console.check('[:len [/ip firewall filter find where comment="Management LAN API-SSL"]] = 1')
+        console.check('[:len [/ip firewall filter find where comment="Port forward from WAN"]] = 1')
+        console.check('[/ip service get www disabled] = true')
+        console.check('[/ip service get www-ssl disabled] = true')
+        console.check('[:len [/ip firewall mangle find where comment~"^Inbound WAN"]] = 2')
         console.check('[:len [/routing table find where name=rt_WAN2]] = 1')
         console.check('[:len [/ip firewall mangle find where comment~"^PCC "]] ' +
                       ('= 0' if mode == 'failover' else '> 0'))
@@ -289,7 +294,7 @@ def run(image, qemu, scratch, mode):
             console.check('[:len [/ip firewall address-list find where list="wg-remote-mgmt"]] = 1')
             console.check('[:len [/ip firewall filter find where src-address-list="wg-remote-mgmt" and chain=input]] = 1')
             console.check('[:tostr [/ip service get winbox address]] ~ "10[.]80[.]1[.]2"')
-            console.check('[:tostr [/ip service get winbox address]] ~ "10[.]16[.]2[.]2"')
+            console.check('[:tostr [/ip service get winbox address]] ~ "0[.]0[.]0[.]0"')
             print('PASS RouterOS CHR WireGuard imports for Remote Access, Hub and Site-to-Site', flush=True)
         if mode == 'failover':
             console.verify_recovery(mode)

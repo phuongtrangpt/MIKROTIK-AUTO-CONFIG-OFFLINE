@@ -295,7 +295,8 @@
     const wanInfo=s.wan.map((w,i)=>({w,i,ifname:w.type==='pppoe'?'pppoe-WAN'+(i+1):w.port,table:'rt_WAN'+(i+1),mark:'cm_WAN'+(i+1)}));
     const pcc=s.wan.length>1&&s.system.wanMode!=='failover';
     const remoteWinbox=s.system.remoteWinbox===true;
-    const policyRoutes=s.wan.length>1&&(pcc||remoteWinbox);
+    // Mọi cấu hình nhiều WAN cần bảng định tuyến riêng để trả lời đúng đường đã nhận kết nối.
+    const policyRoutes=s.wan.length>1;
     const winboxSources=managementSources(s.system.remoteWinboxSources);
     const blocks=STAGE_INFO.map(()=>[]);
     function add(k,...lines){blocks[k].push(...lines);}
@@ -308,7 +309,7 @@
     [...new Map([s.system.ntp1,s.system.ntp2].map(host=>[host.toLowerCase(),host])).values()]
       .forEach(host=>add(0,'/system ntp client servers add address='+q(host)));
     for(const service of ['telnet','ftp','api'])add(0,'/ip service set '+service+' disabled=yes');
-    add(0,'/ip service set ssh disabled='+(s.system.ssh?'no':'yes'),'/ip service set winbox disabled=no','/ip service set www disabled=no','/ip service set www-ssl disabled=no','/ip service set api-ssl disabled=no');
+    add(0,'/ip service set ssh disabled='+(s.system.ssh?'no':'yes'),'/ip service set winbox disabled=no','/ip service set www disabled=yes','/ip service set www-ssl disabled=yes','/ip service set api-ssl disabled=no');
     if(s.system.disableIPv6)add(0,'/ipv6 settings set disable-ipv6=yes');
     add(0,'/interface list add name=WAN comment='+q('AUTO WAN'),'/interface list add name=LAN comment='+q('AUTO LAN'),'/interface list add name=MGMT comment='+q('AUTO Management'));
     if(remoteWinbox && winboxSources.length)winboxSources.forEach(source=>add(0,'/ip firewall address-list add list=AUTO-WINBOX address='+source));
@@ -439,23 +440,27 @@
     if(s.ppp.enabled)add(5,'/ip firewall address-list add list=AUTO-LOCAL address='+s.ppp.network,
       '/ip firewall address-list add list=AUTO-INET address='+s.ppp.network);
     if(policyRoutes){
-      wanInfo.forEach(x=>add(5,'/ip firewall mangle add chain=prerouting in-interface='+x.ifname+' connection-state=new connection-mark=no-mark'+(pcc?'':' dst-address-type=local protocol=tcp dst-port=8291')+' action=mark-connection new-connection-mark='+x.mark+' passthrough=yes comment='+q('Inbound WAN'+(x.i+1))));
+      wanInfo.forEach(x=>add(5,'/ip firewall mangle add chain=prerouting in-interface='+x.ifname+' connection-state=new connection-mark=no-mark action=mark-connection new-connection-mark='+x.mark+' passthrough=yes comment='+q('Inbound WAN'+(x.i+1))));
       if(pcc){
       const calculated=computePcc(s.wan);
       add(5,'# PCC AUTO: '+wanInfo.map((x,i)=>x.w.label+' '+x.w.speed+' = '+(calculated.weights[i]||0)+'/'+calculated.total+' phan').join(' | '));
       const slots=calculated.slots.map(i=>wanInfo[i]);
       slots.forEach((x,i)=>add(5,'/ip firewall mangle add chain=prerouting in-interface-list=LAN dst-address-type=!local dst-address-list=!AUTO-LOCAL connection-state=new connection-mark=no-mark per-connection-classifier=both-addresses-and-ports:'+slots.length+'/'+i+' action=mark-connection new-connection-mark='+x.mark+' passthrough=yes comment='+q('PCC '+x.mark+' '+(i+1)+'/'+slots.length)));
+      }else add(5,'# Failover: khong dung PCC, chi giu duong tra loi cho ket noi tu WAN vao');
       wanInfo.forEach(x=>add(5,'/ip firewall mangle add chain=prerouting in-interface-list=LAN dst-address-type=!local dst-address-list=!AUTO-LOCAL connection-mark='+x.mark+' action=mark-routing new-routing-mark='+x.table+' passthrough=no'));
-      }
       wanInfo.forEach(x=>add(5,'/ip firewall mangle add chain=output dst-address-type=!local connection-mark='+x.mark+' action=mark-routing new-routing-mark='+x.table+' passthrough=no'));
-    } else add(5,s.wan.length===1?'# Mot WAN: khong dung PCC':'# Failover: main routing table, khong dung PCC');
+    } else add(5,'# Mot WAN: khong dung PCC');
     add(5,'/ip firewall nat add chain=srcnat out-interface-list=WAN action=masquerade comment='+q('AUTO WAN NAT'),
       '/ip firewall filter add chain=input action=accept protocol=tcp dst-port=8291 comment='+q('WinBox top priority'),
       '/ip firewall filter add chain=input action=accept protocol=icmp',
       '/ip firewall filter add chain=input action=accept in-interface-list=LAN protocol=udp dst-port=53,67',
+      '/ip firewall filter add chain=input action=accept in-interface-list=LAN protocol=tcp dst-port=53',
+      ...(s.system.ssh?['/ip firewall filter add chain=input action=accept in-interface=bridge-LAN src-address='+lanNet+' protocol=tcp dst-port=22 comment='+q('Management LAN SSH')]:[]),
+      '/ip firewall filter add chain=input action=accept in-interface=bridge-LAN src-address='+lanNet+' protocol=tcp dst-port=8729 comment='+q('Management LAN API-SSL'),
       '/ip firewall filter add chain=input action=drop comment='+q('Drop all other input'),
       '/ip firewall filter add chain=forward action=accept connection-state=established,related,untracked',
-      '/ip firewall filter add chain=forward action=drop connection-state=invalid');
+      '/ip firewall filter add chain=forward action=drop connection-state=invalid',
+      '/ip firewall filter add chain=forward action=accept in-interface-list=WAN connection-nat-state=dstnat comment='+q('Port forward from WAN'));
     if(s.lan.interVlan)add(5,'/ip firewall filter add chain=forward action=accept in-interface-list=LAN out-interface-list=LAN src-address-list=AUTO-LOCAL dst-address-list=AUTO-LOCAL comment='+q('Inter LAN enabled'));
     add(5,'/ip firewall filter add chain=forward action=accept in-interface-list=LAN src-address-list=AUTO-INET out-interface-list=WAN comment='+q('Internet for allowed clients'),
       '/ip firewall filter add chain=forward action=drop comment='+q('Default deny forward'));
