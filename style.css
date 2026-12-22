@@ -78,3 +78,5 @@
 [data-theme="dark"] #studioFoundWarnings .callout.danger{background:#3a1f26;border-color:#7a3b46;color:#ffc4ca}
 [data-theme="dark"] :is(.wan-card,.badge-lite,.summary-panel,.update-panel .note){background:var(--panel);border-color:var(--line);color:var(--ink)}
 [data-theme="dark"] :is(.card-head,.summary-title,.summary-row,.badge-lite,.eyebrow,.welcome-kicker){color:var(--muted)}
+/* Cửa sổ desktop tối thiểu 900px: nhiều nút thì xuống dòng thay vì làm tràn trang. */
+@media(min-width:751px){.topbar{height:auto;min-height:68px;gap:12px}.topbar-actions{flex-wrap:wrap;justify-content:flex-end;padding:8px 0;min-width:0}.topbar-crumb{min-width:0}}
