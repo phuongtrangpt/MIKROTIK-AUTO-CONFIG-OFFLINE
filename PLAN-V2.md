@@ -213,6 +213,15 @@ Chưa kiểm chứng:
 - Máy chủ thật: header `Origin` và `Sec-Fetch-Site` qua proxy, định dạng cookie, phản hồi chunked.
 - Cú pháp mới của scheduler khởi động (chỉ ghi lỗi khi dấu còn `running`) và lệnh api-ssl trong script VPN cũ cần chạy CHR.
 
+### Chạy thử trên router thật (22/12/2026)
+
+Thiết bị: hAP ac lite (RB952Ui-5ac2nD), RouterOS 7.17.2, máy tính cắm `ether3`, WAN PPPoE trên `ether1` (PPPoE Server là một router MikroTik khác). Chạy bằng trình gọi thẳng thư viện `studio-routeros`, **không qua giao diện desktop**.
+
+- Đạt: MNDP, đăng nhập MAC-Telnet, Bước 1 (LAN, DHCP, `api-ssl`), Bước 3 (firewall, NAT, PPPoE, ping qua WAN), WireGuard cấu hình trên router (flash trống khoảng 3,4 MB).
+- Bước 2 không chạy: router đã có sẵn `fetch` và `scheduler` (mode `advanced`), nên `device-mode/update` và xác nhận vật lý vẫn chưa kiểm chứng.
+- Chưa thử: Bước 4 (VLAN, PPPoE Server, QoS), bắt tay WireGuard từ máy khách, NetWatch.
+- Lỗi tìm thấy và đã sửa: lần đăng nhập terminal đầu sau reset, router hỏi xem giấy phép `[Y/n]` và ứng dụng nhầm thành yêu cầu đổi mật khẩu.
+
 ### Nhận diện phần cứng
 
 Trạng thái: test mock/unit đạt với dữ liệu giả cho hAP lite, RB951, RB750Gr3, E50UG, L009, hAP ac2/ax2/ax3, RB4011, RB5009, CCR2004. **Chưa đọc trên router thật hay CHR.**

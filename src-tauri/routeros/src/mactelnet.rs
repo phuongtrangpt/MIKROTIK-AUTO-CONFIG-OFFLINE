@@ -272,6 +272,43 @@ fn is_prompt(line: &str) -> bool {
     line.starts_with('[') && line.contains('@') && line.ends_with("> ")
 }
 
+const LICENSE_QUESTION: &str = "do you want to see the software license? [y/n]";
+
+/// Việc cần làm tiếp theo trong lúc chờ đăng nhập.
+#[derive(Debug, PartialEq)]
+enum LoginStep {
+    Wait,
+    Ready,
+    DeclineLicense,
+    WrongPassword,
+    ChangePassword,
+    UnknownQuestion,
+}
+
+/// Quyết định từ toàn bộ chữ đã nhận. Câu hỏi giấy phép vẫn nằm trong bộ đệm sau khi
+/// trả lời (router còn có thể vẽ lại), nên được loại ra trước khi tìm câu hỏi khác.
+fn login_step(text: &str, license_answered: bool) -> LoginStep {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("login failed") || lower.contains("incorrect username") {
+        return LoginStep::WrongPassword;
+    }
+    if lower.contains("new password>") {
+        return LoginStep::ChangePassword;
+    }
+    if lower.replace(LICENSE_QUESTION, "").contains("[y/n]") {
+        return LoginStep::UnknownQuestion;
+    }
+    if !license_answered && lower.contains(LICENSE_QUESTION) {
+        return LoginStep::DeclineLicense;
+    }
+    let last_line = text.rsplit(['\r', '\n']).next().unwrap_or("");
+    if is_prompt(last_line) {
+        LoginStep::Ready
+    } else {
+        LoginStep::Wait
+    }
+}
+
 /// Lấy các dòng kết quả đứng trước dòng đánh dấu, bỏ phần router dội lại lệnh.
 fn output_before(text: &str, marker: &str, sent: &str) -> Option<String> {
     let mut lines = Vec::new();
@@ -502,20 +539,31 @@ impl Session {
     fn wait_login(&mut self) -> Result<()> {
         self.wait_control(END_AUTH)?;
         let deadline = Instant::now() + Duration::from_secs(30);
+        let mut license_answered = false;
         loop {
             self.pump()?;
-            if self.terminal.contains("login failed")
-                || self.terminal.contains("incorrect username")
-            {
-                return Err("Sai tài khoản hoặc mật khẩu router.".into());
-            }
-            if self.terminal.contains("new password>") || self.terminal.contains("[Y/n]") {
-                return Err(
+            let text = String::from_utf8_lossy(&self.terminal.text);
+            match login_step(&text, license_answered) {
+                LoginStep::Ready => return Ok(()),
+                LoginStep::WrongPassword => {
+                    return Err("Sai tài khoản hoặc mật khẩu router.".into())
+                }
+                LoginStep::ChangePassword => return Err(
                     "Router đang hỏi đổi mật khẩu lần đầu: hãy đổi bằng WinBox rồi thử lại.".into(),
-                );
-            }
-            if self.terminal.at_prompt() {
-                return Ok(());
+                ),
+                LoginStep::UnknownQuestion => {
+                    return Err(
+                        "Router đang hỏi một câu chưa được hỗ trợ: hãy đăng nhập bằng WinBox để trả lời rồi thử lại."
+                            .into(),
+                    )
+                }
+                LoginStep::DeclineLicense if !self.closed => {
+                    // Chỉ gửi đúng một phím, không kèm Enter: Enter thừa có thể rơi vào
+                    // câu hỏi đặt mật khẩu hiện ra ngay sau đó.
+                    self.send_reliable(DATA, b"n")?;
+                    license_answered = true;
+                }
+                LoginStep::DeclineLicense | LoginStep::Wait => {}
             }
             if self.closed {
                 return Err("Router từ chối đăng nhập.".into());
@@ -670,6 +718,41 @@ mod tests {
         assert_eq!(terminal.feed(b"n"), b"\x1b[200;500R");
         terminal.feed(b"\r\n\x1b[1;32m[admin@CHR] > \x1b[0m");
         assert!(terminal.at_prompt());
+    }
+
+    #[test]
+    fn declines_the_license_question_only_once() {
+        let asked = "MikroTik\r\nDo you want to see the software license? [Y/n]: ";
+        assert_eq!(login_step(asked, false), LoginStep::DeclineLicense);
+        // Câu hỏi còn trong bộ đệm, kể cả khi router vẽ lại, thì không trả lời nữa.
+        assert_eq!(login_step(asked, true), LoginStep::Wait);
+        let redrawn = format!("{asked}\r{asked}n\r\n");
+        assert_eq!(login_step(&redrawn, true), LoginStep::Wait);
+        let prompt = format!("{asked}n\r\n[admin@MikroTik] > ");
+        assert_eq!(login_step(&prompt, true), LoginStep::Ready);
+    }
+
+    #[test]
+    fn stops_on_password_change_and_unknown_questions() {
+        let license = "Do you want to see the software license? [Y/n]: n\r\n";
+        let change = format!("{license}new password> ");
+        assert_eq!(login_step(&change, true), LoginStep::ChangePassword);
+        assert_eq!(
+            login_step("new password> ", false),
+            LoginStep::ChangePassword
+        );
+        for answered in [false, true] {
+            assert_eq!(
+                login_step("Remove default configuration? [Y/n]: ", answered),
+                LoginStep::UnknownQuestion
+            );
+            let both = format!("{license}Continue? [y/N]: ");
+            assert_eq!(login_step(&both, answered), LoginStep::UnknownQuestion);
+        }
+        assert_eq!(
+            login_step("Login failed, incorrect username or password\r\n", false),
+            LoginStep::WrongPassword
+        );
     }
 
     #[test]
