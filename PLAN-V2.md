@@ -176,14 +176,14 @@ Trạng thái: test mock/unit đạt trên máy phát triển. **Chưa chạy tr
 - Router mất điện giữa lúc import: scheduler khởi động `studio-setup-boot` xóa tệp tạm, và ghi dấu lỗi nếu dấu còn `running` (kịch bản CHR chưa thử khởi động lại).
 - Nạp: mỗi phần chia tệp dưới 60 000 byte, `/file/add`, rồi `/execute` script chạy nền (dry-run mọi tệp, import, ghi dấu, xóa tệp). Xong từng phần thì mở phiên API-SSL mới. Lỗi thì xóa tệp; nút "Xóa tệp tạm" cho trường hợp đóng ứng dụng giữa chừng.
 - Dấu tiến trình: `comment` của `/system script` tên `studio-step3`, `studio-step4`. Dừng giữa chừng thì chỉ làm tiếp được với đúng cấu hình cũ (so mã băm).
-- Qua Bước 3 khi mỗi WAN có route chính đang hoạt động và ping `8.8.8.8` trong bảng `rt_WAN<n>`.
+- Qua Bước 3 khi mỗi WAN có route chính đang hoạt động và ping được `8.8.8.8`. `/ping` của RouterOS 7.21.5 không nhận `routing-table` (CHR đã từ chối), nên với nhiều WAN ứng dụng lấy giao diện ra từ `immediate-gw`, IP của giao diện đó, thêm tạm rule `/routing rule` (`src-address` IP đó, `dst-address=8.8.8.8/32`, `lookup-only-in-table`, comment `studio-wan-check`), ping với `src-address`, rồi luôn gỡ rule. Một WAN ping thường.
 - PCC Bypass: nhập ở màn hình Bước 3 (lưu trong dự án), áp dụng cùng Bước 3. Rule theo nguồn đứng trước rule theo đích. **Chưa** thêm, sửa, xóa bypass sau khi đã cài (thuộc trung tâm quản trị). Script tổng không sinh bypass.
 - WinBox TCP 8291 vẫn mở từ mọi nguồn, kể cả WAN.
 
 Chưa kiểm chứng (cần CHR hoặc router thật):
 
 - Qua API: `/system/device-mode/update` (phản hồi khi chờ xác nhận, khi hết lượt; chưa làm đường dự phòng MAC-Telnet), `/execute`, `/file/add` với `contents` gần 60 KB, thuộc tính `size` của `/file`.
-- Tên thuộc tính `on-interface` của `/interface/bridge/host`; tham số `routing-table` của `/ping` (kịch bản CHR `setup` kiểm cú pháp console, chưa kiểm qua API); `active`, `routing-table` của `/ip/route`.
+- Tên thuộc tính `on-interface` của `/interface/bridge/host`; `/routing/rule/add` và `/ping` với `src-address` qua API (CHR `setup` kiểm qua console, đích là gateway của WAN thay cho `8.8.8.8`); `active`, `routing-table`, `immediate-gw` của `/ip/route`, nhất là dạng `immediate-gw` của PPPoE.
 - `/import ... dry-run` và lỗi import có kích hoạt `on-error` hay không (kịch bản CHR `setup` kiểm).
 
 ### Đã làm cho Bước 5 (WireGuard, NetWatch)

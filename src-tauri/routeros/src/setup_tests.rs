@@ -64,6 +64,14 @@ struct Router {
     wan: usize,
     routes: Vec<(&'static str, &'static str)>,
     ping: u32,
+    /// Rule định tuyến trên router: (.id, comment, table).
+    rules: Vec<(String, String, String)>,
+    fail_ping: bool,
+    fail_rule_add: bool,
+    fail_rule_remove: bool,
+    /// Bảng mà mỗi lần ping đi qua (`main` khi không có rule).
+    pinged: Vec<String>,
+    wan_ip: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -110,7 +118,45 @@ impl Api for Fake {
                 .iter()
                 .map(|p| row(&[("interface", p)]))
                 .collect(),
-            "/ip/address/print" => vec![row(&[("address", GATEWAY)])],
+            "/ip/address/print" => match value(words, "?interface=") {
+                "bridge-LAN" => vec![row(&[("address", GATEWAY)])],
+                interface => {
+                    let n = interface.chars().last().unwrap_or('0');
+                    let address = router
+                        .wan_ip
+                        .map_or(format!("10.0.{n}.2/24"), str::to_string);
+                    vec![row(&[("address", &address), ("disabled", "false")])]
+                }
+            },
+            "/routing/rule/print" => router
+                .rules
+                .iter()
+                .map(|(id, comment, _)| row(&[(".id", id), ("comment", comment)]))
+                .collect(),
+            "/routing/rule/add" => {
+                if router.fail_rule_add {
+                    return Err("RouterOS từ chối lệnh.".into());
+                }
+                assert_eq!(value(words, "=action="), "lookup-only-in-table");
+                assert_eq!(value(words, "=dst-address="), "8.8.8.8/32");
+                assert!(value(words, "=src-address=").ends_with("/32"));
+                let id = format!("*{}", router.log.len());
+                let rule = (
+                    id,
+                    value(words, "=comment=").to_string(),
+                    value(words, "=table=").to_string(),
+                );
+                router.rules.push(rule);
+                vec![]
+            }
+            "/routing/rule/remove" => {
+                if router.fail_rule_remove {
+                    return Err("Lỗi giao tiếp RouterOS (BrokenPipe).".into());
+                }
+                let id = value(words, "=.id=");
+                router.rules.retain(|(rule, _, _)| rule != id);
+                vec![]
+            }
             "/system/device-mode/print" => {
                 let flag = if router.mode_ready { "true" } else { "false" };
                 vec![row(&[
@@ -218,22 +264,45 @@ impl Api for Fake {
                 }
                 vec![]
             }
-            "/interface/list/member/print" => (0..router.wan)
-                .map(|_| row(&[("list", "WAN")]))
-                .chain([row(&[("list", "LAN")])])
+            "/interface/list/member/print" => (1..=router.wan)
+                .map(|n| row(&[("list", "WAN"), ("interface", &format!("pppoe-WAN{n}"))]))
+                .chain([row(&[("list", "LAN"), ("interface", "bridge-LAN")])])
                 .collect(),
             "/ip/route/print" => router
                 .routes
                 .iter()
                 .map(|(table, distance)| {
+                    let n = table.chars().last().filter(char::is_ascii_digit);
+                    let n = n.unwrap_or('1');
+                    // WAN1 là PPPoE (chỉ tên giao diện), các WAN khác dạng `ip%giao-diện`.
+                    let gateway = if n == '1' {
+                        "pppoe-WAN1".to_string()
+                    } else {
+                        format!("10.0.{n}.1%pppoe-WAN{n}")
+                    };
                     row(&[
                         ("routing-table", table),
                         ("distance", distance),
                         ("active", "true"),
+                        ("immediate-gw", &gateway),
                     ])
                 })
                 .collect(),
-            "/ping" => vec![row(&[("received", &router.ping.to_string())])],
+            "/ping" => {
+                assert!(value(words, "=routing-table=").is_empty());
+                let through = router
+                    .rules
+                    .iter()
+                    .find(|(_, comment, _)| comment == "studio-wan-check")
+                    .map_or("main".to_string(), |(_, _, table)| table.clone());
+                // Nhiều WAN thì bắt buộc có IP nguồn đi cùng rule.
+                assert_eq!(through == "main", value(words, "=src-address=").is_empty());
+                router.pinged.push(through);
+                if router.fail_ping {
+                    return Err("RouterOS từ chối lệnh.".into());
+                }
+                vec![row(&[("received", &router.ping.to_string())])]
+            }
             _ => vec![],
         })
     }
@@ -648,34 +717,96 @@ fn device_mode_is_sent_once_and_only_when_needed() {
     assert!(update_device_mode(&mut fake.clone()).is_err());
 }
 
+fn verify(fake: &Fake) -> Result<Vec<WanCheck>> {
+    verify_with(&mut || Ok(fake.clone()))
+}
+
+fn installed(wan: usize, routes: Vec<(&'static str, &'static str)>) -> Fake {
+    let fake = router();
+    let mut state = fake.0.borrow_mut();
+    state
+        .markers
+        .insert("studio-step3".into(), "studio:ok:3:3:x".into());
+    state.wan = wan;
+    state.routes = routes;
+    drop(state);
+    fake
+}
+
+const BOTH: [(&str, &str); 2] = [("rt_WAN1", "1"), ("rt_WAN2", "1")];
+
 #[test]
 fn step_three_passes_only_when_every_wan_pings_through_its_own_route() {
-    let fake = router();
-    assert!(verify_with(&mut fake.clone()).is_err());
-    let marker = "studio:ok:3:3:x";
-    fake.0
-        .borrow_mut()
-        .markers
-        .insert("studio-step3".into(), marker.into());
+    assert!(verify(&router()).is_err());
     // WAN2 chết: rt_WAN2 chỉ còn route dự phòng (distance 3).
-    fake.0.borrow_mut().routes = vec![("rt_WAN1", "1"), ("rt_WAN2", "3")];
-    let checks = verify_with(&mut fake.clone()).unwrap();
+    let fake = installed(2, vec![("rt_WAN1", "1"), ("rt_WAN2", "3")]);
+    let checks = verify(&fake).unwrap();
     assert_eq!((checks[0].ok, checks[1].ok), (true, false));
-    assert_eq!(fake.0.borrow().markers["studio-step3"], marker);
-    assert_eq!(sent(&fake, "/ping"), 1);
+    assert_eq!(fake.0.borrow().markers["studio-step3"], "studio:ok:3:3:x");
+    assert_eq!(fake.0.borrow().pinged, ["rt_WAN1"]);
 
-    fake.0.borrow_mut().routes = vec![("rt_WAN1", "1"), ("rt_WAN2", "1")];
+    fake.0.borrow_mut().routes = BOTH.to_vec();
     fake.0.borrow_mut().ping = 0;
-    assert!(verify_with(&mut fake.clone())
-        .unwrap()
-        .iter()
-        .all(|c| !c.ok));
+    assert!(verify(&fake).unwrap().iter().all(|c| !c.ok));
     fake.0.borrow_mut().ping = 3;
-    assert!(verify_with(&mut fake.clone()).unwrap().iter().all(|c| c.ok));
+    fake.0.borrow_mut().pinged.clear();
+    assert!(verify(&fake).unwrap().iter().all(|c| c.ok));
+    assert_eq!(fake.0.borrow().pinged, ["rt_WAN1", "rt_WAN2"]);
+    assert!(fake.0.borrow().rules.is_empty());
     assert_eq!(
         fake.0.borrow().markers["studio-step3"],
         "studio:verified:3:3:x"
     );
+}
+
+#[test]
+fn a_single_wan_uses_a_plain_ping() {
+    let fake = installed(1, vec![("main", "1")]);
+    assert!(verify(&fake).unwrap()[0].ok);
+    assert_eq!(fake.0.borrow().pinged, ["main"]);
+    assert_eq!(sent(&fake, "/routing/rule/add"), 0);
+}
+
+#[test]
+fn the_temporary_rule_is_removed_even_on_errors() {
+    for change in [
+        (|r| r.fail_ping = true) as fn(&mut Router),
+        |r| r.fail_rule_add = true,
+        |r| r.ping = 0,
+    ] {
+        let fake = installed(2, BOTH.to_vec());
+        // Rule cũ còn sót được gỡ; rule của người khác giữ nguyên.
+        fake.0.borrow_mut().rules = vec![
+            ("*old".into(), "studio-wan-check".into(), "rt_WAN2".into()),
+            ("*user".into(), "cua-toi".into(), "rt_WAN1".into()),
+        ];
+        change(&mut fake.0.borrow_mut());
+        let _ = verify(&fake);
+        let rules = &fake.0.borrow().rules;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].0, "*user");
+    }
+    let fake = installed(2, BOTH.to_vec());
+    fake.0.borrow_mut().fail_rule_remove = true;
+    assert!(verify(&fake).unwrap_err().contains("Chưa gỡ được"));
+    assert_eq!(fake.0.borrow().markers["studio-step3"], "studio:ok:3:3:x");
+}
+
+#[test]
+fn strange_router_data_never_reaches_a_rule() {
+    for address in ["rac", "0.0.0.0/0", "127.0.0.1/8", "1.2.3.4 table=main"] {
+        let fake = installed(2, BOTH.to_vec());
+        fake.0.borrow_mut().wan_ip = Some(address);
+        assert!(verify(&fake).unwrap().iter().all(|c| !c.ok), "{address}");
+        assert_eq!(sent(&fake, "/routing/rule/add"), 0, "{address}");
+    }
+    // Giao diện ra không thuộc danh sách WAN.
+    let fake = installed(2, BOTH.to_vec());
+    let mut handle = fake.clone();
+    for gateway in ["10.0.0.1%bridge-LAN", "", "a%pppoe-WAN1,b%pppoe-WAN2"] {
+        let wans = ["pppoe-WAN1".to_string(), "pppoe-WAN2".to_string()];
+        assert_eq!(source_address(&mut handle, gateway, &wans), Ok(None));
+    }
 }
 
 #[test]

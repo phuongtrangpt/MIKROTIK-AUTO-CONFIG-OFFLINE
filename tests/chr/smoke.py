@@ -247,6 +247,59 @@ def verify_recursive(console, upstream, scratch):
     print('PASS RouterOS CHR WireGuard Remote Access handshake and traffic between two guests', flush=True)
 
 
+def ping_received(console, address, source):
+    """Số trả lời nhận được; 0 cả khi RouterOS báo lỗi vì không có đường."""
+    output = console.command(':do { :put ("RECV=" . [/ping address=' + address + ' src-address=' + source +
+                             ' count=3]) } on-error={ :put "RECV=err" }')
+    found = re.search(r'(?m)^\s*RECV=(\d+|err)\s*$', output)
+    if not found:
+        raise AssertionError(output)
+    return 0 if found[1] == 'err' else int(found[1])
+
+
+def verify_wan_through_table(console, wan, gateway):
+    """Đúng chuỗi lệnh ứng dụng dùng để kiểm tra một WAN (setup.rs: check_wan).
+
+    Đích là gateway của WAN thay cho 8.8.8.8 vì mạng user của QEMU không chắc chuyển ICMP.
+    """
+    where = f'where routing-table=rt_WAN{wan} and dst-address=0.0.0.0/0 and active=yes and distance=1'
+    route = f'[find {where}]'
+    console.check_eventually(f'[:len [/ip route find {where}]] = 1')
+    output = console.command(f':put [/ip route get {route} immediate-gw]')
+    found = re.search(r'(?m)^\s*(?:[0-9.]+%)?(ether[0-9]+)\s*$', output)
+    if not found:
+        raise AssertionError(f'Unexpected immediate-gw: {output}')
+    output = console.command(f':put [/ip address get [find where interface={found[1]}] address]')
+    source = re.search(r'(?m)^\s*([0-9]+(?:\.[0-9]+){3})/[0-9]+\s*$', output)
+    if not source:
+        raise AssertionError(output)
+    source = source[1]
+
+    def add_rule(table):
+        console.command(f'/routing rule add src-address={source}/32 dst-address={gateway}/32 '
+                        f'action=lookup-only-in-table table={table} comment="studio-wan-check"')
+        console.check('[:len [/routing rule find where comment="studio-wan-check"]] = 1')
+
+    def remove_rule():
+        console.command('/routing rule remove [find where comment="studio-wan-check"]')
+        console.check('[:len [/routing rule find where comment="studio-wan-check"]] = 0')
+
+    add_rule(f'rt_WAN{wan}')
+    for attempt in range(10):
+        if ping_received(console, gateway, source) > 0:
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError(f'No ping reply through rt_WAN{wan}')
+    remove_rule()
+    # Kiểm chứng âm: gateway vẫn nối trực tiếp trong main, nên chỉ rule trỏ bảng rỗng
+    # mới làm ping hỏng. Ping vẫn thành công nghĩa là rule không lái ping của router.
+    add_rule('studio-empty')
+    if ping_received(console, gateway, source) != 0:
+        raise AssertionError('Routing rule does not steer router-originated ping')
+    remove_rule()
+
+
 def run_setup(console, scratch):
     """Router đã qua Bước 1, rồi nạp Bước 3 và 4 như ứng dụng."""
     console.command('/ip dhcp-client remove [find]')
@@ -291,8 +344,10 @@ def run_setup(console, scratch):
     console.check('[:len [/ip firewall mangle find where comment="studio-bypass"]] = 4')
     console.check('[:len [/ip firewall address-list find where list=BYPASS-WAN2]] = 1')
     # Điều kiện qua Bước 3: ping theo bảng định tuyến của từng WAN.
-    console.check_eventually('[/ping 10.16.1.2 routing-table=rt_WAN1 count=3] > 0')
-    console.check_eventually('[/ping 10.16.2.2 routing-table=rt_WAN2 count=3] > 0')
+    console.command('/routing table add name=studio-empty fib')
+    verify_wan_through_table(console, 1, '10.16.1.2')
+    verify_wan_through_table(console, 2, '10.16.2.2')
+    console.command('/routing table remove [find where name=studio-empty]')
 
     for index, file in enumerate(sorted(scratch.glob('setup-4-*.rsc')), 1):
         name = f'studio-setup-4-{index}.rsc'

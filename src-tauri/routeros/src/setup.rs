@@ -924,20 +924,108 @@ pub struct WanCheck {
     pub message: &'static str,
 }
 
-fn check_wan(api: &mut impl Api, wan: usize, total: usize) -> Result<(bool, &'static str)> {
-    let table = if total > 1 {
+/// Comment của rule định tuyến tạm dùng khi kiểm tra từng WAN.
+const CHECK_COMMENT: &str = "studio-wan-check";
+
+/// Chỉ gỡ rule tạm do ứng dụng tạo.
+fn remove_check_rules(api: &mut impl Api) -> Result<()> {
+    let rows = api.call(&["/routing/rule/print", "=.proplist=.id,comment"])?;
+    for row in rows
+        .iter()
+        .filter(|row| field(row, "comment") == CHECK_COMMENT)
+    {
+        let id = format!("=.id={}", field(row, ".id"));
+        api.call(&["/routing/rule/remove", &id])?;
+    }
+    Ok(())
+}
+
+/// IP phía router của đường ra trong `immediate-gw` (`ip%giao-diện`, hoặc chỉ tên giao diện
+/// với PPPoE). Giao diện phải thuộc danh sách WAN, địa chỉ phải là IPv4 đọc được.
+fn source_address(api: &mut impl Api, gateway: &str, wans: &[String]) -> Result<Option<Ipv4Addr>> {
+    let interface = gateway.rsplit('%').next().unwrap_or("");
+    // Dấu phẩy là nhiều đường cùng lúc (ECMP): không biết chọn đường nào.
+    if gateway.contains(',') || !wans.iter().any(|wan| wan == interface) {
+        return Ok(None);
+    }
+    let query = format!("?interface={interface}");
+    Ok(api
+        .call(&["/ip/address/print", "=.proplist=address,disabled", &query])?
+        .iter()
+        .filter(|row| !yes(field(row, "disabled")))
+        .find_map(|row| field(row, "address").split('/').next()?.parse().ok())
+        .filter(|ip: &Ipv4Addr| !ip.is_unspecified() && !ip.is_loopback()))
+}
+
+fn ping(api: &mut impl Api, source: Option<Ipv4Addr>) -> Result<bool> {
+    let address = format!("=address={PING_TARGET}");
+    let source = source.map(|ip| format!("=src-address={ip}"));
+    let mut words = vec!["/ping", &address, "=count=3"];
+    words.extend(source.as_deref());
+    let replies = api.call(&words)?;
+    Ok(replies
+        .last()
+        .and_then(|row| field(row, "received").parse::<u32>().ok())
+        .is_some_and(|received| received > 0))
+}
+
+/// Ping qua đúng bảng `rt_WAN<n>`: `/ping` của RouterOS 7 không chọn được bảng, nên thêm
+/// tạm một rule định tuyến theo IP nguồn rồi luôn gỡ, kể cả khi lỗi.
+fn ping_through<A: Api>(
+    api: &mut A,
+    connect: &mut dyn FnMut() -> Result<A>,
+    source: Ipv4Addr,
+    table: &str,
+) -> Result<bool> {
+    remove_check_rules(api)?;
+    let from = format!("=src-address={source}/32");
+    let to = format!("=dst-address={PING_TARGET}/32");
+    let table = format!("=table={table}");
+    let comment = format!("=comment={CHECK_COMMENT}");
+    let result = api
+        .call(&[
+            "/routing/rule/add",
+            &from,
+            &to,
+            "=action=lookup-only-in-table",
+            &table,
+            &comment,
+        ])
+        .and_then(|_| ping(api, Some(source)));
+    // Phiên mới: sau khi hết thời gian chờ, phiên cũ có thể đã hỏng.
+    let removed = connect().and_then(|mut fresh| {
+        remove_check_rules(&mut fresh)?;
+        *api = fresh;
+        Ok(())
+    });
+    if removed.is_err() {
+        return Err(format!(
+            "Chưa gỡ được rule định tuyến tạm. Xóa rule có comment {CHECK_COMMENT} trong /routing rule, hoặc bấm kiểm tra lại."
+        ));
+    }
+    result
+}
+
+fn check_wan<A: Api>(
+    api: &mut A,
+    connect: &mut dyn FnMut() -> Result<A>,
+    wan: usize,
+    wans: &[String],
+) -> Result<(bool, &'static str)> {
+    let multiple = wans.len() > 1;
+    let table = if multiple {
         format!("rt_WAN{wan}")
     } else {
         "main".to_string()
     };
     let routes = api.call(&[
         "/ip/route/print",
-        "=.proplist=routing-table,distance,active",
+        "=.proplist=routing-table,distance,active,immediate-gw",
         "?dst-address=0.0.0.0/0",
     ])?;
     // Bảng rt_WAN<n> có route dự phòng: chỉ tính khi đường đang dùng là đường chính,
     // nếu không ping sẽ đi nhờ WAN khác.
-    let primary = routes.iter().any(|row| {
+    let primary = routes.iter().find(|row| {
         let in_table = field(row, "routing-table");
         let in_table = if in_table.is_empty() {
             "main"
@@ -946,53 +1034,59 @@ fn check_wan(api: &mut impl Api, wan: usize, total: usize) -> Result<(bool, &'st
         };
         in_table == table
             && yes(field(row, "active"))
-            && (total == 1 || field(row, "distance") == "1")
+            && (!multiple || field(row, "distance") == "1")
     });
-    if !primary {
+    let Some(primary) = primary else {
         return Ok((
             false,
             "Đường này chưa có route hoạt động (kiểm tra dây, tài khoản, gateway).",
         ));
-    }
-    let address = format!("=address={PING_TARGET}");
-    let routing = format!("=routing-table={table}");
-    let replies = api.call(&["/ping", &address, "=count=3", &routing])?;
-    let received = replies
-        .last()
-        .and_then(|row| field(row, "received").parse::<u32>().ok())
-        .unwrap_or(0);
-    Ok(if received > 0 {
+    };
+    let replied = if multiple {
+        let Some(source) = source_address(api, field(primary, "immediate-gw"), wans)? else {
+            return Ok((false, "Không xác định được IP của đường này để kiểm tra."));
+        };
+        ping_through(api, connect, source, &table)?
+    } else {
+        ping(api, None)?
+    };
+    Ok(if replied {
         (true, "Ping 8.8.8.8 thành công.")
     } else {
         (false, "Ping 8.8.8.8 không có trả lời.")
     })
 }
 
-fn verify_with(api: &mut impl Api) -> Result<Vec<WanCheck>> {
-    let progress = read_marker(api, 3)?.1;
+fn verify_with<A: Api>(connect: &mut dyn FnMut() -> Result<A>) -> Result<Vec<WanCheck>> {
+    let mut api = connect()?;
+    let progress = read_marker(&mut api, 3)?.1;
     if !progress.complete() {
         return Err("Bước 3 chưa cài xong trên router.".into());
     }
-    let total = count(api, "/interface/list/member/print", |row| {
-        field(row, "list") == "WAN"
-    })?;
+    let wans: Vec<String> = api
+        .call(&["/interface/list/member/print", "=.proplist=list,interface"])?
+        .iter()
+        .filter(|row| field(row, "list") == "WAN")
+        .map(|row| field(row, "interface").to_string())
+        .collect();
+    let total = wans.len();
     if !(1..=4).contains(&total) {
         return Err("Router không có danh sách WAN do ứng dụng cấu hình.".into());
     }
     let mut checks = Vec::new();
     for wan in 1..=total {
-        let (ok, message) = check_wan(api, wan, total)?;
+        let (ok, message) = check_wan(&mut api, connect, wan, &wans)?;
         checks.push(WanCheck { wan, ok, message });
     }
     if checks.iter().all(|check| check.ok) {
         let done = Progress::of("verified", progress.part, progress.total, &progress.hash);
-        write_marker(api, 3, &done)?;
+        write_marker(&mut api, 3, &done)?;
     }
     Ok(checks)
 }
 
 pub fn verify(auth: &Auth) -> Result<Vec<WanCheck>> {
-    verify_with(&mut open_api(auth)?)
+    verify_with(&mut || open_api(auth))
 }
 
 #[cfg(test)]

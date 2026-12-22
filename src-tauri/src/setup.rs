@@ -91,7 +91,12 @@ pub async fn setup_apply(
 
 #[tauri::command]
 pub async fn setup_verify(auth: Auth) -> Result<Vec<WanCheck>, String> {
-    blocking(move || setup::verify(&auth)).await
+    blocking(move || {
+        // Hai lượt kiểm tra cùng lúc sẽ gỡ rule tạm của nhau.
+        let _guard = lock(&APPLYING).ok_or("Đang có một lượt cài đặt hoặc kiểm tra khác.")?;
+        setup::verify(&auth)
+    })
+    .await
 }
 
 #[tauri::command]
