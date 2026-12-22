@@ -61,7 +61,7 @@ function start(handlers) {
     projectSnapshot: () => ({data: project}), loadProject() {}, toast() {}, download() {}, copyScript() {},
     state: () => project, setWireGuard() {}, setLan: patch => patches.push({...patch})
   });
-  return {get, created, calls, patches};
+  return {get, created, calls, patches, window};
 }
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -128,4 +128,22 @@ test('tiếp tục router đã xong Bước 1 chỉ đưa gateway về dự án'
   await app.done;
   for (let i = 0; i < 5; i++) await settle();
   assert.deepEqual(app.patches, [{gateway: '192.168.10.1/24'}]);
+});
+
+test('cổng SFP vào LAN được nêu trong nội dung xác nhận Bước 1', async () => {
+  const app = await precheck({router_precheck: () => ({...report([]), ports: ['ether1', 'sfp-sfpplus1', 'sfp-sfpplus2', 'sfp-sfpplus3']})});
+  await app.done;
+  const asked = [];
+  app.window.confirm = text => { asked.push(text); return false; };
+  app.get('studioLanPorts').querySelectorAll = () => [{value: 'ether3'}, {value: 'sfp-sfpplus3'}];
+  await app.get('studioLanForm').onsubmit({preventDefault() {}});
+  assert.match(asked[0], /Cổng SFP sẽ vào LAN: sfp-sfpplus3\. Không cắm cáp nhà mạng/);
+  assert.ok(!app.calls.includes('lan_apply'));
+});
+
+test('không đủ cổng cho WAN thì bấm dùng cổng đề xuất có báo lý do', async () => {
+  const app = await precheck({router_precheck: () => ({...report([]), ports: ['ether1']})});
+  await app.done;
+  app.get('studioLanUsePorts').onclick();
+  assert.match(app.get('studioPrecheckStatus').textContent, /không đủ cổng cho 2 WAN/);
 });

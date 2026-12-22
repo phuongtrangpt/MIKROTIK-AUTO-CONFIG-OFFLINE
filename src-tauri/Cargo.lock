@@ -2057,7 +2057,7 @@ dependencies = [
 
 [[package]]
 name = "mikrotik-studio"
-version = "2.0.0-alpha.5"
+version = "2.0.0-alpha.6"
 dependencies = [
  "serde",
  "studio-routeros",
@@ -3635,6 +3635,7 @@ dependencies = [
  "num-bigint",
  "rcgen",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "socket2",
  "x25519-dalek",

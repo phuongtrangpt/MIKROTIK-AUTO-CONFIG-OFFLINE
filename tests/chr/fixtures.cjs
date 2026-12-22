@@ -29,6 +29,27 @@ for (const mode of ['pcc', 'failover', 'recursive']) {
   fs.writeFileSync(path.join(out, mode + '.rsc'), result.script);
 }
 
+// Router đã qua Bước 1: nạp tiếp Bước 3 và 4 từ setupScripts.
+{
+  const config = C.defaultState();
+  config.meta.model = 'Tùy chỉnh';
+  config.meta.customPorts = 'ether1 ether2 ether3 ether4 ether5';
+  config.meta.identity = 'CHR-SETUP';
+  config.wan[0].type = 'dhcp';
+  Object.assign(config.wan[1], {type:'static', ip:'10.16.2.15/24', gateway:'10.16.2.2'});
+  Object.assign(config.lan, {portMode:'custom', selectedPorts:['ether3','ether4']});
+  config.bypass = '192.168.1.50 2\n203.0.113.0/24 1';
+  config.vlans.push({id:10,name:'vlan10',mode:'routed',gateway:'192.168.10.1/24',dhcp:true,
+    poolStart:'',poolEnd:'',internet:true,trunkPorts:[],accessPorts:['ether4']});
+  Object.assign(config.ppp, {enabled:true,mode:'port',port:'ether5',usersText:'lab-user,lab-test,10M/20M'});
+  config.qos.enabled = true;
+  for (const step of [3, 4]) {
+    const result = C.setupScripts(config, step);
+    if (result.errors.length) throw Error(result.errors.join('\n'));
+    result.parts.forEach((part, index) => fs.writeFileSync(path.join(out, 'setup-' + step + '-' + (index + 1) + '.rsc'), part.script));
+  }
+}
+
 const WG = require('../../wireguard.js');
 const {generateKeyPairSync} = require('node:crypto');
 const router = C.defaultState();

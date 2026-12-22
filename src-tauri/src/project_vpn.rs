@@ -3,6 +3,9 @@ use studio_routeros::project_vpn::{Options, Profile};
 #[cfg(windows)]
 mod windows;
 
+#[cfg(windows)]
+pub(crate) use windows::{discard, store_tunnel};
+
 #[tauri::command]
 pub async fn vpn_prepare(app: tauri::AppHandle, options: Options) -> Result<Profile, String> {
     #[cfg(windows)]

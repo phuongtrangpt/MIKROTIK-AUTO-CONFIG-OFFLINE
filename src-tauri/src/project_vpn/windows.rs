@@ -118,6 +118,26 @@ pub fn prepare(app: &AppHandle, options: Options) -> Result<Profile, String> {
     Ok(provision.profile)
 }
 
+/// Chỉ lưu tệp đường hầm: router đã được ứng dụng cấu hình trực tiếp nên không có script.
+pub(crate) fn store_tunnel(app: &AppHandle, id: &str, tunnel: &str) -> Result<(), String> {
+    let (name, dir) = vault(app, id)?;
+    let tunnel = dpapi(tunnel.as_bytes(), &name, Some(true))?;
+    fs::create_dir_all(dir.parent().ok_or("Đường dẫn dự án không hợp lệ.")?)
+        .and_then(|_| fs::create_dir(&dir))
+        .map_err(|_| "Không tạo được thư mục VPN dự án.")?;
+    if fs::write(dir.join(format!("{name}.conf.dpapi")), tunnel).is_err() {
+        let _ = fs::remove_dir_all(&dir);
+        return Err("Không lưu được cấu hình VPN đã mã hóa.".into());
+    }
+    Ok(())
+}
+
+/// Bỏ khóa vừa lưu khi chưa từng khởi động đường hầm (không cần quyền quản trị).
+pub(crate) fn discard(app: &AppHandle, id: &str) -> Result<(), String> {
+    let (_, dir) = vault(app, id)?;
+    fs::remove_dir_all(dir).map_err(|_| "Không xóa được khóa VPN đã lưu.".into())
+}
+
 pub fn script(app: &AppHandle, id: &str) -> Result<String, String> {
     let (name, dir) = vault(app, id)?;
     let bytes =

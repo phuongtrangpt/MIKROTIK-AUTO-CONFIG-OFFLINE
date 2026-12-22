@@ -1,10 +1,13 @@
 mod codec;
 mod ecsrp5;
+pub mod hardware;
 pub mod lan_setup;
 pub mod mactelnet;
 pub mod mndp;
+pub mod netwatch;
 pub mod precheck;
 pub mod project_vpn;
+pub mod setup;
 
 use native_tls::{Certificate, Protocol, TlsConnector, TlsStream};
 use serde::{Deserialize, Serialize};
@@ -58,6 +61,8 @@ impl Transport for TlsStream<TcpStream> {
 struct TimedStream {
     stream: Box<dyn Transport>,
     deadline: Instant,
+    /// Phản hồi trước chưa đọc hết: không được gửi thêm lệnh trên phiên này.
+    broken: bool,
 }
 impl TimedStream {
     fn remaining(&self) -> io::Result<Duration> {
@@ -94,26 +99,55 @@ fn io_error(error: io::Error) -> String {
     format!("Lỗi giao tiếp RouterOS ({:?}).", error.kind())
 }
 
+/// Keep router-supplied error text out of UI and logs. It can contain submitted credentials.
+const REFUSED: &str = "RouterOS từ chối lệnh. Kiểm tra tài khoản, quyền và cấu hình dịch vụ.";
+
 fn request(stream: &mut (impl Read + Write), words: &[&str]) -> Result<Vec<Row>> {
+    transact(stream, words).0
+}
+
+/// Gửi một lệnh. Cờ thứ hai là `true` khi đã đọc hết phản hồi của lệnh đó, tức phiên
+/// còn dùng tiếp được. Sau `!trap` RouterOS vẫn gửi `!done`: phải đọc tới đó mới trả lỗi,
+/// nếu không lệnh sau sẽ nhận nhầm phản hồi của lệnh trước.
+fn transact(stream: &mut (impl Read + Write), words: &[&str]) -> (Result<Vec<Row>>, bool) {
     let authenticating = words.first() == Some(&"/login");
-    codec::send(stream, words).map_err(io_error)?;
+    if let Err(error) = codec::send(stream, words) {
+        return (Err(io_error(error)), false);
+    }
     let mut rows = Vec::new();
     let mut total = 0;
-    for _ in 0..=MAX_REPLY_ROWS {
-        let words = codec::receive(stream).map_err(io_error)?;
+    let mut refused = false;
+    let broken = |refused: bool, error: String| {
+        // Đã nhận `!trap` thì lỗi chính vẫn là router từ chối.
+        (Err(if refused { REFUSED.into() } else { error }), false)
+    };
+    for _ in 0..=MAX_REPLY_ROWS + 1 {
+        let words = match codec::receive(stream) {
+            Ok(words) => words,
+            Err(error) => return broken(refused, io_error(error)),
+        };
         total += words.iter().map(String::len).sum::<usize>();
         if total > MAX_REPLY_BYTES {
-            return Err("Phản hồi RouterOS vượt giới hạn dữ liệu.".into());
+            return broken(refused, "Phản hồi RouterOS vượt giới hạn dữ liệu.".into());
         }
-        let (kind, attributes) = words.split_first().ok_or("Phản hồi RouterOS trống.")?;
+        let Some((kind, attributes)) = words.split_first() else {
+            return broken(refused, "Phản hồi RouterOS trống.".into());
+        };
         match kind.as_str() {
             "!done" => {
+                if refused {
+                    return (Err(REFUSED.into()), true);
+                }
                 if authenticating && attributes.iter().any(|word| word.starts_with("=ret=")) {
-                    return Err(
-                        "RouterOS yêu cầu phương thức đăng nhập cũ. Hãy dùng RouterOS 7.".into(),
+                    return (
+                        Err(
+                            "RouterOS yêu cầu phương thức đăng nhập cũ. Hãy dùng RouterOS 7."
+                                .into(),
+                        ),
+                        true,
                     );
                 }
-                return Ok(rows);
+                return (Ok(rows), true);
             }
             "!empty" => (),
             "!re" => rows.push(
@@ -125,17 +159,13 @@ fn request(stream: &mut (impl Read + Write), words: &[&str]) -> Result<Vec<Row>>
                     })
                     .collect(),
             ),
-            // Keep router-supplied error text out of UI and logs. It can contain submitted credentials.
-            "!trap" => {
-                return Err(
-                    "RouterOS từ chối lệnh. Kiểm tra tài khoản, quyền và cấu hình dịch vụ.".into(),
-                )
-            }
-            "!fatal" => return Err("RouterOS đóng phiên API.".into()),
-            _ => return Err("Phản hồi API RouterOS không hợp lệ.".into()),
+            "!trap" => refused = true,
+            // Sau `!fatal` router đóng kết nối, không có `!done`.
+            "!fatal" => return broken(refused, "RouterOS đóng phiên API.".into()),
+            _ => return broken(refused, "Phản hồi API RouterOS không hợp lệ.".into()),
         }
     }
-    Err("Phản hồi RouterOS vượt giới hạn số dòng.".into())
+    broken(refused, "Phản hồi RouterOS vượt giới hạn số dòng.".into())
 }
 
 fn normalized_host(value: &str) -> Option<String> {
@@ -246,6 +276,7 @@ fn open_with(connection: &Connection, pinned: bool) -> Result<TimedStream> {
     let mut transport = TimedStream {
         stream,
         deadline: Instant::now() + TIMEOUT,
+        broken: false,
     };
     let name = format!("=name={}", connection.username);
     let password = zeroize::Zeroizing::new(format!("=password={}", connection.password));
@@ -256,8 +287,16 @@ fn open_with(connection: &Connection, pinned: bool) -> Result<TimedStream> {
 
 impl TimedStream {
     fn request(&mut self, words: &[&str]) -> Result<Vec<Row>> {
-        self.deadline = Instant::now() + TIMEOUT;
-        request(self, words)
+        self.request_within(words, TIMEOUT)
+    }
+    fn request_within(&mut self, words: &[&str], limit: Duration) -> Result<Vec<Row>> {
+        if self.broken {
+            return Err("Phiên API đã hỏng sau lỗi trước. Kết nối lại.".into());
+        }
+        self.deadline = Instant::now() + limit;
+        let (result, synced) = transact(self, words);
+        self.broken = !synced;
+        result
     }
 }
 
@@ -660,6 +699,56 @@ mod tests {
         let info = verify_pinned(host, port, "lab", "temporary", &ca).unwrap();
         assert_eq!(info.identity, "LAB");
         worker.join().unwrap();
+    }
+
+    fn replies(sentences: &[&[&str]]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for sentence in sentences {
+            codec::send(&mut bytes, sentence).unwrap();
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_trap_is_read_to_done_so_the_session_stays_in_step() {
+        let mut input = io::Cursor::new(replies(&[
+            &["!trap", "=message=secret"],
+            &["!done"],
+            &["!re", "=name=thu-hai"],
+            &["!done"],
+        ]));
+        assert_eq!(
+            transact(&mut Duplex(&mut input), &["/a"]),
+            (Err(REFUSED.into()), true)
+        );
+        let rows = request(&mut Duplex(&mut input), &["/b"]).unwrap();
+        assert_eq!(rows[0]["name"], "thu-hai");
+        // `!fatal`, hoặc mất kết nối sau `!trap`: vẫn báo lỗi nhưng phiên không dùng tiếp.
+        for bytes in [
+            replies(&[&["!fatal", "đóng"]]),
+            replies(&[&["!trap", "=message=x"]]),
+            replies(&[&["!trap"], &["!fatal"]]),
+        ] {
+            let mut input = io::Cursor::new(bytes);
+            let (result, synced) = transact(&mut Duplex(&mut input), &["/a"]);
+            assert!(result.is_err() && !synced);
+        }
+    }
+
+    /// Đọc từ phản hồi dựng sẵn, bỏ qua dữ liệu gửi đi.
+    struct Duplex<'a>(&'a mut io::Cursor<Vec<u8>>);
+    impl Read for Duplex<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.0.read(bytes)
+        }
+    }
+    impl Write for Duplex<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     #[test]

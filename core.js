@@ -16,6 +16,12 @@
     'hAP ac2': ['ether1','ether2','ether3','ether4','ether5'],
     'RB951Ui-2HnD': ['ether1','ether2','ether3','ether4','ether5'],
     'RB951Ui-2nD': ['ether1','ether2','ether3','ether4','ether5'],
+    'hAP lite': ['ether1','ether2','ether3','ether4'],
+    'hAP ax2': ['ether1','ether2','ether3','ether4','ether5'],
+    'hAP ax3': ['ether1','ether2','ether3','ether4','ether5'],
+    'L009': ['ether1','ether2','ether3','ether4','ether5','ether6','ether7','ether8','sfp1'],
+    'CCR2004-16G-2S+': ['ether1','ether2','ether3','ether4','ether5','ether6','ether7','ether8','ether9','ether10','ether11','ether12','ether13','ether14','ether15','ether16','sfp-sfpplus1','sfp-sfpplus2'],
+    'CCR2004-1G-12S+2XS': ['ether1','sfp-sfpplus1','sfp-sfpplus2','sfp-sfpplus3','sfp-sfpplus4','sfp-sfpplus5','sfp-sfpplus6','sfp-sfpplus7','sfp-sfpplus8','sfp-sfpplus9','sfp-sfpplus10','sfp-sfpplus11','sfp-sfpplus12','sfp28-1','sfp28-2'],
     'CCR2116': ['ether1','ether2','ether3','ether4','ether5','ether6','ether7','ether8','ether9','ether10','ether11','ether12','ether13','sfp-sfpplus1','sfp-sfpplus2','sfp-sfpplus3','sfp-sfpplus4'],
     'Tùy chỉnh': ['ether1','ether2','ether3','ether4','ether5']
   };
@@ -24,6 +30,8 @@
     return {
       meta: { project: 'KhachHang-01', identity: 'MT-KHACHHANG', model: 'RB5009', customPorts: '', note: '' },
       system: { dns1: '1.1.1.1', dns2: '8.8.8.8', ntp1: 'time.google.com', ntp2: 'pool.ntp.org', ssh: false, remoteWinbox: false, remoteWinboxSources: '', wanMode: 'pcc', disableIPv6: true },
+      // PCC Bypass (chỉ dùng cho cài đặt tiếp qua API-SSL): mỗi dòng "IP/CIDR số_WAN".
+      bypass: '',
       wan: [
         {label:'FPT',port:'ether1',type:'pppoe',pppoeMode:'unknown',ispConfirmed:false,vlanId:'',user:'',password:'',ip:'',gateway:'',probe:'',weight:1,speed:'500M'},
         {label:'VNPT',port:'ether2',type:'pppoe',pppoeMode:'unknown',ispConfirmed:false,vlanId:'',user:'',password:'',ip:'',gateway:'',probe:'',weight:1,speed:'500M'}
@@ -220,6 +228,7 @@
       if(names.has(String(v.name).toLowerCase()))errors.push(name+': tên interface bị trùng.');names.add(String(v.name).toLowerCase());
       if(reservedInterfaces.has(String(v.name).toLowerCase()))errors.push(name+': tên VLAN '+v.name+' trùng interface vật lý hoặc interface tự tạo.');
       const mode=v.mode||'routed';if(!['routed','pppoe'].includes(mode))errors.push(name+': chế độ VLAN không hợp lệ.');
+      if(mode==='routed'&&v.dhcp&&v.name==='LAN')errors.push(name+': tên VLAN LAN làm trùng pool-LAN của mạng LAN chính. Hãy đặt tên khác.');
       let net=null;if(mode==='routed'){net=parseCIDR(v.gateway);if(!net)errors.push(name+': thiếu gateway CIDR.');else {if(!usableGateway(net))errors.push(name+': Gateway không được là địa chỉ network/broadcast.');if(v.dhcp){const p=autoPool(net);poolRange(net,v.poolStart||p.start,v.poolEnd||p.end,name,errors);}}}
       if(mode==='pppoe'&&v.dhcp)errors.push(name+': VLAN chỉ cấp PPPoE không được bật DHCP IP.');
       const tr=v.trunkPorts||[],ac=v.accessPorts||[];
@@ -490,6 +499,88 @@
       '/ppp active print','/queue simple print'];
     return lines.join('\r\n')+'\r\n';
   }
+  // PCC Bypass: IP/CIDR đi theo một WAN ưu tiên; WAN đó chết thì route dự phòng của rt_WAN<n> lo.
+  function parseBypass(text, wanCount) {
+    const entries=[],errors=[],seen=new Set();
+    String(text||'').split('\n').forEach((line,index)=>{
+      const value=line.trim();
+      if(!value||value.startsWith('#'))return;
+      const at='Bypass dòng '+(index+1)+': ';
+      const match=/^([0-9.]+)(?:\/([0-9]{1,2}))?[ \t,]+(?:WAN)?([0-9])$/i.exec(value);
+      if(!match){errors.push(at+'cần dạng "IP hoặc CIDR, khoảng trắng, số WAN", ví dụ 192.168.1.50 2.');return;}
+      const ip=ipToInt(match[1]),prefix=match[2]===undefined?32:Number(match[2]),wan=Number(match[3]);
+      if(ip===null||prefix<1||prefix>32){errors.push(at+'địa chỉ IPv4/CIDR không hợp lệ (mặt nạ từ /1 đến /32).');return;}
+      if(wan<1||wan>wanCount){errors.push(at+'WAN '+wan+' không có trong dự án.');return;}
+      const network=(ip&(0xffffffff<<(32-prefix)))>>>0;
+      const address=intToIp(network)+(prefix===32?'':'/'+prefix);
+      if(seen.has(address)){errors.push(at+'địa chỉ '+address+' bị khai báo hai lần.');return;}
+      seen.add(address);entries.push({address,wan});
+    });
+    if(entries.length>200)errors.push('Bypass: tối đa 200 địa chỉ.');
+    if(entries.length&&wanCount<2)errors.push('Bypass: cần từ 2 WAN trở lên.');
+    return {entries,errors};
+  }
+  function bypassLines(entries) {
+    const comment=q('studio-bypass');
+    const lines=entries.map(e=>'/ip firewall address-list add list=BYPASS-WAN'+e.wan+' address='+e.address+' comment='+comment);
+    const wans=[...new Set(entries.map(e=>e.wan))].sort((a,b)=>a-b);
+    const rule=(match,n)=>'/ip firewall mangle add chain=prerouting in-interface-list=LAN '+match+' connection-state=new connection-mark=no-mark action=mark-connection new-connection-mark=cm_WAN'+n+' passthrough=yes comment='+comment;
+    // Rule theo nguồn đứng trước: máy trong LAN đã chọn WAN thì thắng rule theo đích.
+    // Mỗi rule chỉ có một dst-address-list; mạng nội bộ đã được loại ở mark-routing.
+    const mangle=[
+      ...wans.map(n=>rule('src-address-list=BYPASS-WAN'+n+' dst-address-type=!local dst-address-list=!AUTO-LOCAL',n)),
+      ...wans.map(n=>rule('dst-address-list=BYPASS-WAN'+n+' dst-address-type=!local',n))
+    ];
+    return {lists:lines,mangle};
+  }
+  const commandLines=block=>block.script.split('\r\n').filter(line=>line&&!line.startsWith('#'));
+  const joinPart=(title,lines)=>({title,script:lines.join('\r\n')+'\r\n'});
+  // Router đã qua Bước 1 có sẵn bridge-LAN, IP, DHCP, api-ssl: chỉ lấy phần còn lại của
+  // createStageScripts (không sinh lại lệnh), chia theo Bước 3 và Bước 4.
+  function setupScripts(s, step) {
+    const base=copy(s);base.vlans=[];base.ppp.enabled=false;base.qos.enabled=false;
+    const source=step===4?s:base;
+    const result=validate(source);
+    const errors=[...result.errors],warnings=result.warnings.filter(w=>!w.startsWith('Chỉ chạy trên RouterOS 7'));
+    const bypass=step===4?{entries:[],errors:[]}:parseBypass(s.bypass,s.wan.length);
+    errors.push(...bypass.errors);
+    if(errors.length)return {errors,warnings,parts:[]};
+    const isList=line=>line.startsWith('/ip firewall address-list add ');
+    const baseBlocks=createStageScripts(base).map(commandLines);
+    const parts=[];
+    if(step!==4){
+      const [system,wan,lan,,,firewall]=baseBlocks;
+      const rest=firewall.filter(line=>!isList(line));
+      const isMangle=line=>line.startsWith('/ip firewall mangle add ');
+      parts.push(joinPart('Hệ thống và Firewall',[
+        // api-ssl đã được Bước 1 giới hạn theo dải LAN: không đụng tới.
+        ...system.filter(line=>!line.startsWith('/ip service set api-ssl ')),
+        ...lan.filter(line=>/^\/(interface list member add|ip service set|tool mac-server|ip neighbor) /.test(line)),
+        ...firewall.filter(isList),
+        ...rest.filter(line=>!isMangle(line))
+      ]));
+      parts.push(joinPart('Đường Internet WAN',wan));
+      const mangle=rest.filter(isMangle);
+      if(mangle.length){
+        const extra=bypassLines(bypass.entries);
+        const inbound=mangle.filter(line=>line.includes('comment="Inbound WAN')).length;
+        parts.push(joinPart('PCC/Failover và Bypass',[...extra.lists,...mangle.slice(0,inbound),...extra.mangle,...mangle.slice(inbound)]));
+      }
+    } else {
+      const blocks=createStageScripts(s).map(commandLines);
+      const known=new Set(baseBlocks[5].filter(isList));
+      let lists=blocks[5].filter(line=>isList(line)&&!known.has(line));
+      const filtering=line=>line==='/interface bridge set bridge-LAN vlan-filtering=yes';
+      const add=(title,lines)=>{if(!lines.length)return;parts.push(joinPart(title,[...lists,...lines]));lists=[];};
+      add('VLAN',blocks[3].filter(line=>!filtering(line)));
+      add('PPPoE Server',blocks[4]);
+      add('QoS (PCQ)',blocks[6]);
+      // Bật lọc VLAN sau cùng.
+      add('Bật vlan-filtering',blocks[3].filter(filtering));
+      if(!parts.length)errors.push('Dự án không bật VLAN, PPPoE Server hay QoS: không có gì để cài ở Bước 4.');
+    }
+    return {errors,warnings,parts:errors.length?[]:parts};
+  }
   function renderStages(s){return createStageScripts(s);}
   function render(s){
     const validation=validate(s);
@@ -503,5 +594,5 @@
     const active=stages.filter(x=>x.enabled);
     return {script:top.join('\r\n')+'\r\n'+active.map(x=>x.script).join('\r\n')+'# SCRIPT COMPLETE\r\n',stages,...validation};
   }
-  return {get VERSION(){return version();},STAGE_INFO,renderStages,MODELS,defaultState,ports,parseSpeed,computePcc,parseCIDR,ipToInt,intToIp,autoPool,parseUsers,validate,render,diagnostics,copy,q,getAlloc};
+  return {get VERSION(){return version();},STAGE_INFO,renderStages,MODELS,defaultState,ports,parseSpeed,computePcc,parseCIDR,ipToInt,intToIp,autoPool,parseUsers,parseBypass,setupScripts,validate,render,diagnostics,copy,q,getAlloc};
 });

@@ -156,13 +156,77 @@ Trạng thái: test mock/unit đạt trên máy phát triển; **chưa chạy tr
 - Tiến trình đánh dấu bằng `comment` của `bridge-LAN` (`studio-lan:running|done|error`); mở lại app thì đọc trạng thái này.
 - Qua bước khi máy tính có IP trong subnet mới và đăng nhập `api-ssl` chỉ tin CA đọc từ router.
 
-- Cổng mặc định: `ether1`, `ether2` là WAN, từ `ether3` trở đi là LAN. Cổng WAN gửi lên phải có thật trên router.
+- Cổng mặc định: `ether1`, `ether2` là WAN, từ `ether3` trở đi là LAN (chi tiết ở "Nhận diện phần cứng"). Cổng WAN gửi lên phải có thật trên router.
 
 **Không cắm dây WAN sau Bước 1:** router chưa có firewall; chỉ nối Internet sau khi đã cấu hình WAN, NAT và Firewall.
 
 Chưa kiểm chứng trên CHR/router thật: cách xử lý mục `api-ssl` dynamic trùng tên trong `/ip service` (thử `set` từng mục và đọc lại từng mục, không dùng thuộc tính `dynamic`).
 
-Còn lại cho Giai đoạn 5: script tổng của `core.js` vẫn tạo `bridge-LAN`, DHCP và các dịch vụ từ đầu, nên **không chạy được trên router đã qua Bước 1**; cần tách phần WAN, NAT, Firewall để nạp tiếp.
+Script tổng của `core.js` tạo `bridge-LAN`, DHCP và dịch vụ từ đầu nên không chạy được trên router đã qua Bước 1; phần nạp tiếp nằm ở `setupScripts` (xem "Đợt 1" bên dưới).
+
+### Đợt 1: Bước 2, 3, 4 qua API-SSL và PCC Bypass (GĐ 4, 5, 6 và một phần GĐ 10)
+
+Trạng thái: test mock/unit đạt trên máy phát triển. **Chưa chạy trên CHR (kịch bản `setup` mới chờ CI) và chưa chạy trên router thật.** Chưa chạy `tests/desktop_ui.py` trên máy phát triển.
+
+**Nơi sinh script:** `core.js` (`setupScripts`) lấy lại đúng các khối của script tổng rồi chia phần, nên WAN, PCC, NAT, Firewall, VLAN, PPPoE, QoS chỉ có một bản logic. Script tổng của bản web không đổi. Backend (`routeros/src/setup.rs`) không tin script nhận từ giao diện: chỉ cho qua lệnh trong danh sách, kiểm thứ tự accept/drop/WAN, tự đọc ra cổng bị đụng tới rồi đối chiếu với router.
+
+- Chỉ dùng API-SSL với đúng CA đọc ở Bước 1. Qua Bước 1, ứng dụng lưu trên máy (theo dự án) IP gateway, tài khoản và CA công khai, không lưu mật khẩu. Mở lại ứng dụng: "Tìm router" → "Tiếp tục router đã qua Bước 1", đăng nhập thẳng API-SSL. Không dựa vào MAC-Telnet vì Bước 3 tắt MAC server. Máy khác hoặc mất dữ liệu ứng dụng thì chưa có đường đọc lại CA sau Bước 3.
+- Điều kiện backend tự kiểm: Bước 1 xong, device-mode đủ, IP `bridge-LAN` đúng phiên, cổng có thật, cổng máy tính (ARP và bảng host của bridge) không bị đổi, cổng WAN ngoài bridge, router chưa có cấu hình của bước đó.
+- Kiểm script: mỗi lệnh đúng tên, đúng tên tham số, đúng kiểu giá trị; rule filter, NAT, lệnh dịch vụ khớp nguyên dòng; không có `$` chưa escape; phải có rule chặn WAN trước lệnh bật WAN.
+- Router mất điện giữa lúc import: scheduler khởi động `studio-setup-boot` xóa tệp tạm, và ghi dấu lỗi nếu dấu còn `running` (kịch bản CHR chưa thử khởi động lại).
+- Nạp: mỗi phần chia tệp dưới 60 000 byte, `/file/add`, rồi `/execute` script chạy nền (dry-run mọi tệp, import, ghi dấu, xóa tệp). Xong từng phần thì mở phiên API-SSL mới. Lỗi thì xóa tệp; nút "Xóa tệp tạm" cho trường hợp đóng ứng dụng giữa chừng.
+- Dấu tiến trình: `comment` của `/system script` tên `studio-step3`, `studio-step4`. Dừng giữa chừng thì chỉ làm tiếp được với đúng cấu hình cũ (so mã băm).
+- Qua Bước 3 khi mỗi WAN có route chính đang hoạt động và ping `8.8.8.8` trong bảng `rt_WAN<n>`.
+- PCC Bypass: nhập ở màn hình Bước 3 (lưu trong dự án), áp dụng cùng Bước 3. Rule theo nguồn đứng trước rule theo đích. **Chưa** thêm, sửa, xóa bypass sau khi đã cài (thuộc trung tâm quản trị). Script tổng không sinh bypass.
+- WinBox TCP 8291 vẫn mở từ mọi nguồn, kể cả WAN.
+
+Chưa kiểm chứng (cần CHR hoặc router thật):
+
+- Qua API: `/system/device-mode/update` (phản hồi khi chờ xác nhận, khi hết lượt; chưa làm đường dự phòng MAC-Telnet), `/execute`, `/file/add` với `contents` gần 60 KB, thuộc tính `size` của `/file`.
+- Tên thuộc tính `on-interface` của `/interface/bridge/host`; tham số `routing-table` của `/ping` (kịch bản CHR `setup` kiểm cú pháp console, chưa kiểm qua API); `active`, `routing-table` của `/ip/route`.
+- `/import ... dry-run` và lỗi import có kích hoạt `on-error` hay không (kịch bản CHR `setup` kiểm).
+
+### Đã làm cho Bước 5 (WireGuard, NetWatch)
+
+Hai mục tùy chọn, độc lập, chỉ mở sau khi Bước 3 đã ping được Internet. Chưa thử trên CHR, router thật hay máy chủ NetWatch thật (chỉ test giả lập).
+
+WireGuard (`routeros/src/setup_vpn.rs`):
+
+- Cấu hình thẳng qua API-SSL, không sinh script. Khóa máy tính lưu DPAPI trước khi đổi router; lỗi giữa chừng thì gỡ các mục vừa thêm bằng phiên mới, đọc lại để xác nhận đã gỡ, trả `address=` của api-ssl và `ddns-enabled`.
+- Hai rule `accept` (UDP WireGuard; API-SSL từ IP client) đặt trước rule `drop` đầu tiên của `input`.
+- api-ssl **thêm** IP client vào `address=`, không thay, nên LAN vẫn vào được. Luồng VPN cũ (`project_vpn.rs`, sao chép script) cũng đã sửa như vậy; nếu trước đó api-ssl mở cho mọi nguồn thì thu về ba dải riêng.
+- Endpoint: ô nhập tay, hoặc tên DNS MikroTik Cloud. Cảnh báo NAT/CGNAT theo `warning`, `public-address` và địa chỉ 100.64.0.0/10 trên WAN.
+- Chưa có nút gỡ WireGuard khỏi router.
+
+NetWatch (`netwatch.rs`, `setup_netwatch.rs`):
+
+- HTTPS tối thiểu trên `native-tls`, xác minh chứng chỉ bằng kho CA của Windows; thêm thư viện `serde_json`. Mật khẩu, cookie, khóa không lưu, không log.
+- Kiểm router (RouterOS 7.17+, device-mode, NTP `synchronized`, script `netwatch-collect` không lạ, danh sách WAN) trước khi xin khóa. 409 thì hỏi rồi mới gọi lại với `replace=true`.
+- RouterOS từ 7.19 bật `builtin-trust-anchors`; 7.17–7.18 người dùng đưa tệp CA (PEM).
+- Bộ cài được đẩy thành tệp riêng `studio-setup-netwatch.rsc` (tiền tố để được dọn cùng tệp tạm), dry-run, import nền, rồi xóa; chờ `lastSeen` mới hơn lần trước.
+- **Mô hình tin cậy:** bộ cài phải trùng từng byte với khuôn bản 1.0.33 (`routeros/src/netwatch_installer_*.rsc`, sinh từ `lib/routeros.ts`); chỉ khóa 64 ký tự hex và mã dự án được khác. Giới hạn: khuôn lấy từ kho, chưa đối chiếu với máy chủ đang chạy; máy chủ đổi bất kỳ ký tự nào thì phải cập nhật khuôn. Bộ thu thập vẫn đọc, gửi cấu hình mạng và ping địa chỉ máy chủ yêu cầu.
+- Thứ tự: kiểm router, đăng nhập và đọc dự án, rồi mới đổi router; xin khóa trước khi ghi danh sách WAN.
+
+Chưa kiểm chứng:
+
+- Qua API: `place-before`, `/interface/wireguard` `private-key`, `/ip/service/set address` khi phiên API-SSL đang mở, thuộc tính `dns-name`, `public-address`, `warning` của `/ip/cloud`, `status` của NTP client, `/certificate/settings/set builtin-trust-anchors`, `/certificate/import` cho CA.
+- Máy chủ thật: header `Origin` và `Sec-Fetch-Site` qua proxy, định dạng cookie, phản hồi chunked.
+- Cú pháp mới của scheduler khởi động (chỉ ghi lỗi khi dấu còn `running`) và lệnh api-ssl trong script VPN cũ cần chạy CHR.
+
+### Nhận diện phần cứng
+
+Trạng thái: test mock/unit đạt với dữ liệu giả cho hAP lite, RB951, RB750Gr3, E50UG, L009, hAP ac2/ax2/ax3, RB4011, RB5009, CCR2004. **Chưa đọc trên router thật hay CHR.**
+
+- `routeros/src/hardware.rs` là nơi duy nhất phân loại. Đọc qua MAC-Telnet (`precheck`) và API-SSL (`setup`): board, kiến trúc, RAM và flash (trống/tổng), cổng Ethernet (tên hiện tại và `default-name` để biết đồng/SFP/SFP+/SFP28/QSFP/combo), gói Wi-Fi (`wireless` hoặc `wifi`), chip switch. Không quyết định theo bảng model; danh sách model trong `core.js` chỉ để gợi ý cho bản web.
+- Chia cổng (`lan-setup.js`, `splitPorts`): `ether1`, `ether2` là WAN, từ `ether3` là LAN, SFP chưa gán (người dùng tự đánh dấu). Router dưới 3 cổng đồng (CCR2004-1G-12S+2XS): cổng máy tính giữ LAN, WAN đề xuất sang SFP+ đầu tiên, phần còn lại vào LAN; người dùng phải xem lại cổng SFP nào đang nối Internet. Đổi dự án sang cổng đọc từ router chỉ khi người dùng bấm và xác nhận. Cổng đang cắm luôn là LAN; không còn cổng LAN thì không cài được.
+- Hardware Offload: cổng bridge mặc định `hw=yes` nên không thêm lệnh nào; script không đặt `hw=no`, không tạo fasttrack (không xung đột PCC/Queue), không bật L3HW. Theo [Bridging and Switching](https://manual.mikrotik.com/docs/bridging-and-switching/), `vlan-filtering` chỉ giữ offload trên RTL8367, MT7621, MT7531, EN7523, 88E6393X, 88E6191X, 88E6190, QCA8386 và Marvell Prestera; chip khác thì app cảnh báo, chip không có trong danh sách thì báo chưa xác định.
+- Flash/RAM: trước mỗi tệp tải lên phải còn flash trống từ kích thước tệp + 512 KB và RAM trống từ 2 lần kích thước + 4 MB (ngưỡng do app chọn), không đọc được thì không tải. Bước 1 từ chối nếu đã dưới ngưỡng. Máy RAM từ 64 MB hoặc CPU smips/mipsbe được cảnh báo về PCC nhiều WAN, PPPoE trên 50 tài khoản, Queue. Log giữ mặc định (bộ nhớ). App không xóa, cài hay gỡ gói và không cấu hình Wi-Fi.
+
+Chưa kiểm chứng:
+
+- Chuỗi `type` thật của `/interface/ethernet/switch` trên từng dòng (đặc biệt E50UG, L009, hAP ax2/ax3, hAP ac2); lệnh này trên CHR và CCR2004 không có chip switch.
+- `type` `wlan`/`wifi` trong `/interface`; `free-memory`, `free-hdd-space` trả về theo byte qua API và console (tài liệu không ghi đơn vị).
+- Tên cổng mặc định của L009 (`sfp1`) và CCR2004 trong dữ liệu test; với máy có thư mục `flash/`, tệp ở gốc nằm trong RAM nên ngưỡng flash có thể chặt hơn cần thiết.
 
 ## Thiết bị thử nghiệm
 

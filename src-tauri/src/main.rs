@@ -2,6 +2,7 @@
 
 mod discovery;
 mod project_vpn;
+mod setup;
 mod updates;
 
 use std::collections::BTreeMap;
@@ -69,6 +70,14 @@ fn main() {
             discovery::lan_status,
             discovery::lan_renew,
             discovery::lan_verify,
+            setup::setup_state,
+            setup::setup_device_mode,
+            setup::setup_apply,
+            setup::setup_verify,
+            setup::setup_cleanup,
+            setup::setup_wireguard,
+            setup::netwatch_projects,
+            setup::setup_netwatch,
             updates::update_available,
             updates::update_check,
             updates::update_install

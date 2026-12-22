@@ -247,6 +247,67 @@ def verify_recursive(console, upstream, scratch):
     print('PASS RouterOS CHR WireGuard Remote Access handshake and traffic between two guests', flush=True)
 
 
+def run_setup(console, scratch):
+    """Router đã qua Bước 1, rồi nạp Bước 3 và 4 như ứng dụng."""
+    console.command('/ip dhcp-client remove [find]')
+    for command in (
+        '/interface bridge add name=bridge-LAN vlan-filtering=no comment="studio-lan:done"',
+        '/interface bridge port add bridge=bridge-LAN interface=ether3',
+        '/interface bridge port add bridge=bridge-LAN interface=ether4',
+        '/interface bridge port add bridge=bridge-LAN interface=ether5',
+        '/ip address add address=192.168.1.1/24 interface=bridge-LAN',
+        '/ip pool add name=pool-LAN ranges=192.168.1.100-192.168.1.200',
+        '/ip dhcp-server add name=dhcp-LAN interface=bridge-LAN address-pool=pool-LAN disabled=no',
+        '/system script add name=studio-step3 source="#"',
+    ):
+        console.command(command)
+    marker = '[/system script get [find where name=studio-step3] comment] = "studio:{}:1:1:abc"'
+    no_files = '[:len [/file find where name~"^studio-setup-"]] = 0'
+    console.upload(ROOT / 'tests/chr/setup-runner.rsc', 'studio-runner.rsc')
+    execute = ':execute script=[/file get studio-runner.rsc contents]'
+
+    # Script chạy nền của ứng dụng: tệp hỏng thì ghi dấu lỗi và vẫn xóa tệp.
+    broken = scratch / 'broken.rsc'
+    broken.write_text('/khong-co-lenh-nay\n')
+    for index in (1, 2):
+        console.upload(broken, f'studio-setup-3-1-{index}.rsc')
+    console.command(execute)
+    console.check_eventually(marker.format('error'))
+    console.check_eventually(no_files)
+
+    for index in (1, 2):
+        console.upload(scratch / f'setup-3-{index}.rsc', f'studio-setup-3-1-{index}.rsc')
+    console.command(execute)
+    console.check_eventually(marker.format('ok'), attempts=45)
+    console.check_eventually('[:len [/system scheduler find where name=studio-setup-boot]] = 0')
+    console.check_eventually(no_files)
+    console.upload(scratch / 'setup-3-3.rsc')
+    console.import_fixture('studio.rsc', dry_run=True)
+    console.import_fixture('studio.rsc')
+
+    console.check('[:len [/ip dhcp-server find where name=dhcp-LAN]] = 1')
+    console.check('[:len [/ip address find where interface=bridge-LAN]] = 1')
+    console.check('[:len [/ip firewall filter find where comment="Management LAN API-SSL"]] = 1')
+    console.check('[:len [/ip firewall mangle find where comment="studio-bypass"]] = 4')
+    console.check('[:len [/ip firewall address-list find where list=BYPASS-WAN2]] = 1')
+    # Điều kiện qua Bước 3: ping theo bảng định tuyến của từng WAN.
+    console.check_eventually('[/ping 10.16.1.2 routing-table=rt_WAN1 count=3] > 0')
+    console.check_eventually('[/ping 10.16.2.2 routing-table=rt_WAN2 count=3] > 0')
+
+    for index, file in enumerate(sorted(scratch.glob('setup-4-*.rsc')), 1):
+        name = f'studio-setup-4-{index}.rsc'
+        console.upload(file, name)
+        console.import_fixture(name, dry_run=True)
+        console.import_fixture(name)
+    console.check('[/interface bridge get bridge-LAN vlan-filtering] = true')
+    console.check('[:len [/ip dhcp-server find where name=dhcp-vlan10 and disabled=no]] = 1')
+    console.check('[:len [/ppp secret find where name=lab-user and service=pppoe]] = 1')
+    console.check('[:len [/interface pppoe-server server find where interface=ether5]] = 1')
+    console.check('[:len [/queue simple find where name=Auto-FairShare]] = 1')
+    console.check('[:len [/interface bridge port find where interface=ether3 and bridge=bridge-LAN]] = 1')
+    print('PASS RouterOS CHR setup: Step 3 and 4 on a router that already passed Step 1', flush=True)
+
+
 def run(image, qemu, scratch, mode):
     ports = reserve_ports() if mode == 'recursive' else []
     console = start_guest(image, qemu, scratch, mode, dict(zip((1, 2, 5), ports)))
@@ -256,6 +317,9 @@ def run(image, qemu, scratch, mode):
         if mode == 'recursive':
             upstream = start_guest(image, qemu, scratch, 'upstream', dict(zip((1, 2, 3), ports)), upstream=True)
             prepare_upstream(upstream)
+        if mode == 'setup':
+            run_setup(console, scratch)
+            return
         console.command('/ip dhcp-client remove [find]')
         console.upload(scratch / (mode + '.rsc'))
         console.import_fixture('studio.rsc', dry_run=True)
@@ -316,12 +380,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('image', type=Path)
     parser.add_argument('--qemu', default='qemu-system-x86_64')
-    parser.add_argument('--mode', choices=('pcc','failover','recursive'))
+    parser.add_argument('--mode', choices=('pcc','failover','recursive','setup'))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='studio-chr-') as directory:
         scratch = Path(directory)
         subprocess.run(['node', ROOT / 'tests/chr/fixtures.cjs', directory], check=True)
-        for mode in ([args.mode] if args.mode else ['pcc', 'failover', 'recursive']):
+        for mode in ([args.mode] if args.mode else ['pcc', 'failover', 'recursive', 'setup']):
             run(args.image, args.qemu, scratch, mode)
 
 

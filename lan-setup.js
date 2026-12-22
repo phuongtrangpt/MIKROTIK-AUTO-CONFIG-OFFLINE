@@ -18,6 +18,76 @@
     return allowed.filter(port => Number(/^ether(\d+)$/.exec(port)?.[1]) >= 3);
   }
 
+  // Kiểu cổng theo default-name, dùng khi router không trả phần cứng chi tiết.
+  const kindOf = name => /^qsfp/i.test(name) ? 'qsfp' : /^sfp28/i.test(name) ? 'sfp28'
+    : /^sfp(-sfp)?plus/i.test(name) ? 'sfpPlus' : /^sfp/i.test(name) ? 'sfp' : /^combo/i.test(name) ? 'combo' : 'copper';
+  const SFP_ORDER = ['sfpPlus', 'sfp', 'combo', 'sfp28', 'qsfp'];
+
+  // Cổng SFP sắp vào bridge-LAN phải được nói rõ: nối nhà mạng vào đó là hở cả mạng LAN.
+  function sfpWarning(ports, lan) {
+    const list = ports.filter(port => port.kind !== 'copper' && lan.includes(port.name)).map(port => port.name);
+    return list.length ? 'Cổng SFP sẽ vào LAN: ' + list.join(', ') +
+      '. Không cắm cáp nhà mạng (Internet) vào các cổng này: router chưa có firewall.' : '';
+  }
+
+  // Chia WAN/LAN từ danh sách cổng thật. Chỉ là gợi ý: backend vẫn tự kiểm tra lại.
+  // Mặc định giữ cổng WAN của dự án (ether1, ether2) và LAN từ ether3. Router có dưới 3 cổng
+  // đồng (ví dụ CCR2004-1G-12S+2XS): cổng máy tính giữ LAN, WAN chuyển sang SFP+.
+  function splitPorts(ports, {wanPorts = [], excluded = [], selected, connected} = {}) {
+    const names = ports.map(port => port.name);
+    const copper = ports.filter(port => port.kind === 'copper');
+    const few = copper.length < 3;
+    const keep = port => names.includes(port) && !(few && port === connected);
+    const wan = wanPorts.map((port, i) => keep(port) && wanPorts.indexOf(port) === i ? port : '');
+    const others = ports.filter(port => port.kind !== 'copper')
+      .sort((a, b) => SFP_ORDER.indexOf(a.kind) - SFP_ORDER.indexOf(b.kind));
+    const candidates = [...copper, ...others].map(port => port.name)
+      .filter(port => port !== connected && !excluded.includes(port) && !wan.includes(port));
+    wan.forEach((port, i) => { if (!port) wan[i] = candidates.shift() || ''; });
+    // LAN tính theo WAN đề xuất; khi đề xuất khác dự án thì người dùng phải đồng ý trước khi cài.
+    const allowed = names.filter(port => !wan.includes(port) && !excluded.includes(port));
+    let lan;
+    if (selected) lan = allowed.filter(port => selected.includes(port));
+    else if (few) lan = allowed;
+    else lan = allowed.filter(name => {
+      const port = ports.find(item => item.name === name);
+      return Number(/^ether(\d+)$/.exec(port.defaultName)?.[1]) >= 3;
+    });
+    // Cổng đang cắm máy tính luôn là LAN untagged.
+    if (allowed.includes(connected) && !lan.includes(connected)) lan.push(connected);
+    const notes = [];
+    const changed = wan.some((port, i) => port !== wanPorts[i]);
+    if (changed) {
+      notes.push('Cổng WAN của dự án không hợp với router này. Đề xuất: ' +
+        wan.map((port, i) => 'WAN ' + (i + 1) + ' = ' + (port || 'không còn cổng')).join(', ') + '.');
+    }
+    if (wan.includes(connected)) notes.push('Máy tính đang cắm vào cổng WAN ' + connected + ': chuyển dây sang một cổng LAN.');
+    if (others.some(port => !wan.includes(port.name) && !lan.includes(port.name))) {
+      notes.push('Cổng SFP chưa được gán. Chỉ đánh dấu vào LAN khi cổng đó không nối ra Internet.');
+    }
+    const inLan = sfpWarning(ports, lan);
+    if (inLan) notes.push(inLan);
+    if (!allowed.length) notes.push('Không còn cổng LAN: giảm số WAN hoặc đổi cổng WAN.');
+    return {wan, lan, notes, changed, hasLan: allowed.length > 0};
+  }
+
+  const size = bytes => Number.isFinite(bytes) ? Math.round(bytes / 1048576 * 10) / 10 + ' MB' : 'không rõ';
+  const OFFLOAD = {supported: 'giữ được Hardware Offload khi lọc VLAN', unsupported: 'mất Hardware Offload khi lọc VLAN'};
+  function describeHardware(hardware) {
+    if (!hardware) return [];
+    const sfp = hardware.ports.filter(port => port.kind !== 'copper').map(port => port.name);
+    return [
+      'Phần cứng: ' + (hardware.board || 'không rõ') + ' · CPU ' + (hardware.architecture || 'không rõ') +
+        ' · RAM trống ' + size(hardware.freeMemory) + '/' + size(hardware.totalMemory) +
+        ' · Flash trống ' + size(hardware.freeFlash) + '/' + size(hardware.totalFlash),
+      'Cổng: ' + (hardware.ports.length - sfp.length) + ' cổng đồng' + (sfp.length ? ', SFP: ' + sfp.join(', ') : '') +
+        ' · Wi-Fi: ' + (hardware.wifiDriver ? 'gói ' + hardware.wifiDriver + ', ' + hardware.wifiRadios + ' card' : 'không có'),
+      'Chip switch: ' + (hardware.switchChips.join(', ') || 'không đọc được') +
+        (OFFLOAD[hardware.vlanOffload] ? ' · ' + OFFLOAD[hardware.vlanOffload] : ''),
+      ...hardware.warnings
+    ];
+  }
+
   const begin = now => ({started: now, changed: now, part: undefined});
 
   // `status` là kết quả lan_status, hoặc null khi chưa vào lại được router.
@@ -68,7 +138,7 @@
   };
   const renewMessage = outcome => RENEW[outcome] || '';
 
-  const api = {STUCK_MS, START_MS, ADDRESS_MS, NO_WAN, defaultPorts, begin, watch, renewMessage, projectPatch, doneMessage};
+  const api = {STUCK_MS, START_MS, ADDRESS_MS, NO_WAN, kindOf, sfpWarning, splitPorts, describeHardware, defaultPorts, begin, watch, renewMessage, projectPatch, doneMessage};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MTLanSetup = api;
 })(typeof window !== 'undefined' ? window : globalThis);

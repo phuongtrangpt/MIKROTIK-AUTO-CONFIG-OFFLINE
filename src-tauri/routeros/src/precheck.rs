@@ -1,6 +1,9 @@
 //! Kiểm tra router trước khi cài đặt lần đầu. Chỉ đọc, không đổi cấu hình.
 
-use crate::mactelnet::{Console, Result};
+use crate::{
+    hardware::{self, Hardware, Port, Readings},
+    mactelnet::{Console, Result},
+};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -40,6 +43,8 @@ pub struct Precheck {
     pub device_mode: Option<DeviceMode>,
     /// Tên các cổng ethernet, để chọn cổng LAN.
     pub ports: Vec<String>,
+    /// Phần cứng đọc được từ router.
+    pub hardware: Hardware,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -114,14 +119,110 @@ fn parse_device_mode(line: &str) -> Option<DeviceMode> {
     })
 }
 
-/// Mỗi cổng in một dòng `P1|tên`; thẻ được ghép từ hai nửa như `tagged`.
-fn parse_ports(output: &str) -> Vec<String> {
+/// Các dòng bắt đầu bằng thẻ `tag`; thẻ được ghép từ hai nửa như `tagged`.
+fn lines(output: &str, tag: &str) -> Vec<String> {
     output
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("P1|"))
+        .filter_map(|line| line.trim().strip_prefix(tag))
         .map(str::to_string)
         .take(64)
         .collect()
+}
+
+/// Mỗi cổng một dòng `P1|default-name|tên`.
+fn parse_ports(output: &str) -> Vec<Port> {
+    lines(output, "P1|")
+        .iter()
+        .map(|line| {
+            let (default_name, name) = line.split_once('|').unwrap_or(("", line));
+            Port::new(default_name, name)
+        })
+        .filter(|port| !port.name.is_empty())
+        .collect()
+}
+
+fn numbers(line: Option<String>) -> Vec<Option<u64>> {
+    line.unwrap_or_default()
+        .split('|')
+        .map(|part| part.trim().parse().ok())
+        .collect()
+}
+
+/// Lệnh chỉ để nhận diện phần cứng: lỗi hay hết giờ thì bỏ qua phần còn lại, không làm hỏng
+/// cả lượt kiểm tra.
+struct Optional<'a, C: Console> {
+    session: &'a mut C,
+    failed: bool,
+}
+
+impl<C: Console> Optional<'_, C> {
+    fn read<T: Default>(&mut self, task: impl FnOnce(&mut C) -> Result<T>) -> T {
+        if self.failed {
+            return T::default();
+        }
+        task(self.session).unwrap_or_else(|_| {
+            self.failed = true;
+            // Nuốt phần trả lời đến muộn để lệnh kế tiếp không đọc nhầm.
+            let _ = self.session.command(":put \"\"", TIMEOUT);
+            T::default()
+        })
+    }
+    fn value(&mut self, expression: &str) -> Option<String> {
+        self.read(|session| tagged(session, expression))
+    }
+    fn list(&mut self, command: &str, tag: &str) -> Vec<String> {
+        let output = self.read(|session| session.command(command, TIMEOUT));
+        lines(&output, tag)
+    }
+}
+
+/// Đọc phần cứng. Mục nào router không trả lời được thì để trống.
+fn read_hardware<C: Console>(session: &mut C, board: &str, ports: Vec<Port>) -> Hardware {
+    let mut ask = Optional {
+        session,
+        failed: false,
+    };
+    let architecture = ask
+        .value("[/system resource get architecture-name]")
+        .unwrap_or_default();
+    let memory =
+        numbers(ask.value(
+            "[/system resource get total-memory] . \"|\" . [/system resource get free-memory]",
+        ));
+    let flash = numbers(ask.value(
+        "[/system resource get total-hdd-space] . \"|\" . [/system resource get free-hdd-space]",
+    ));
+    let packages = ask.list(
+        ":foreach i in=[/system package find where disabled=no] do={ :put (\"K\" . \"1|\" . [/system package get $i name]) }",
+        "K1|",
+    );
+    let switch_chips = ask.list(
+        ":foreach i in=[/interface ethernet switch find] do={ :put (\"W\" . \"1|\" . [/interface ethernet switch get $i type]) }",
+        "W1|",
+    );
+    let radios = numbers(ask.value(
+        "[:len [/interface find where type=wlan]] . \"|\" . [:len [/interface find where type=wifi]]",
+    ));
+    let at = |list: &[Option<u64>], i: usize| list.get(i).copied().flatten();
+    let count = |i| {
+        at(&radios, i)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0)
+            .min(16)
+    };
+    hardware::assess(Readings {
+        board: board.to_string(),
+        architecture,
+        total_memory: at(&memory, 0),
+        free_memory: at(&memory, 1),
+        total_flash: at(&flash, 0),
+        free_flash: at(&flash, 1),
+        ports,
+        packages,
+        switch_chips,
+        wlan_interfaces: count(0),
+        wifi_interfaces: count(1),
+    })
 }
 
 pub fn precheck<C: Console>(session: &mut C) -> Result<Precheck> {
@@ -153,12 +254,14 @@ pub fn precheck<C: Console>(session: &mut C) -> Result<Precheck> {
     .and_then(|line| parse_device_mode(&line));
 
     let ports = parse_ports(&session.command(
-        ":foreach i in=[/interface ethernet find] do={ :put (\"P\" . \"1|\" . [/interface ethernet get $i name]) }",
+        ":foreach i in=[/interface ethernet find] do={ :put (\"P\" . \"1|\" . [/interface ethernet get $i default-name] . \"|\" . [/interface ethernet get $i name]) }",
         TIMEOUT,
     )?);
+    let hardware = read_hardware(session, &board, ports.clone());
 
     Ok(Precheck {
-        ports,
+        ports: ports.into_iter().map(|port| port.name).collect(),
+        hardware,
         version_ok: version_supported(&version),
         identity,
         version,

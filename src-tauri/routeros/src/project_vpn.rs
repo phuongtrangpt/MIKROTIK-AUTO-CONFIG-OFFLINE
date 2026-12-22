@@ -47,6 +47,90 @@ fn key() -> Result<StaticSecret> {
     Ok(StaticSecret::from(*bytes))
 }
 
+/// Cặp khóa và tệp đường hầm của máy tính.
+struct Keys {
+    client_ip: Ipv4Addr,
+    router_private: Zeroizing<String>,
+    client_public: String,
+    tunnel: Zeroizing<String>,
+}
+
+/// `router_ip` phải là host đầu tiên của một mạng /30 riêng.
+fn keys(endpoint: &str, port: u16, router_ip: Ipv4Addr) -> Result<Keys> {
+    let [a, b, c, d] = router_ip.octets();
+    if !router_ip.is_private() || d % 4 != 1 {
+        return Err(
+            "Chọn IP router thuộc dải riêng, là địa chỉ host đầu tiên của mạng /30.".into(),
+        );
+    }
+    let router_key = key()?;
+    let client_key = key()?;
+    let router_private = Zeroizing::new(STANDARD.encode(router_key.as_bytes()));
+    let client_private = Zeroizing::new(STANDARD.encode(client_key.as_bytes()));
+    let router_public = STANDARD.encode(PublicKey::from(&router_key).as_bytes());
+    let client_public = STANDARD.encode(PublicKey::from(&client_key).as_bytes());
+    let client_ip = Ipv4Addr::new(a, b, c, d + 1);
+    let tunnel_endpoint = if endpoint.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{endpoint}]:{port}")
+    } else {
+        format!("{endpoint}:{port}")
+    };
+    let tunnel = Zeroizing::new(format!(
+        "[Interface]\nPrivateKey = {}\nAddress = {client_ip}/32\n\n[Peer]\nPublicKey = {router_public}\nAllowedIPs = {router_ip}/32\nEndpoint = {tunnel_endpoint}\nPersistentKeepalive = 25\n",
+        client_private.as_str(),
+    ));
+    Ok(Keys {
+        client_ip,
+        router_private,
+        client_public,
+        tunnel,
+    })
+}
+
+fn new_id() -> Result<String> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|_| "Không tạo được mã đường hầm.")?;
+    Ok(format!("{:016x}", u64::from_be_bytes(random)))
+}
+
+/// Đường hầm cho router do ứng dụng cấu hình trực tiếp qua API-SSL (không sinh script).
+pub struct Managed {
+    pub profile: Profile,
+    pub tunnel: Zeroizing<String>,
+    pub(crate) router_private: Zeroizing<String>,
+    pub(crate) client_public: String,
+}
+
+pub(crate) fn managed(
+    endpoint: &str,
+    port: u16,
+    router_ip: Ipv4Addr,
+    tls_name: String,
+    ca_pem: String,
+) -> Result<Managed> {
+    let endpoint =
+        super::normalized_host(endpoint).ok_or("Nhập IP công cộng hoặc tên DNS của router.")?;
+    if port == 0 {
+        return Err("Cổng WireGuard không hợp lệ.".into());
+    }
+    let keys = keys(&endpoint, port, router_ip)?;
+    Ok(Managed {
+        profile: Profile {
+            id: new_id()?,
+            endpoint,
+            port,
+            router_ip,
+            client_ip: keys.client_ip,
+            api_port: 8729,
+            tls_name,
+            ca_pem,
+        },
+        tunnel: keys.tunnel,
+        router_private: keys.router_private,
+        client_public: keys.client_public,
+    })
+}
+
 fn quote(value: &str) -> String {
     let value = value
         .replace('\\', "\\\\")
@@ -92,12 +176,6 @@ pub fn prepare(options: Options) -> Result<Provision> {
     if options.port == 0 || (options.reuse_ssl && options.api_port == 0) {
         return Err("Cổng WireGuard hoặc API-SSL không hợp lệ.".into());
     }
-    let [a, b, c, d] = options.router_ip.octets();
-    if !options.router_ip.is_private() || d % 4 != 1 {
-        return Err(
-            "Chọn IP router thuộc dải riêng, là địa chỉ host đầu tiên của mạng /30.".into(),
-        );
-    }
     let wan = options.wan.trim();
     if wan.len() > 60
         || (!wan.is_empty()
@@ -107,27 +185,16 @@ pub fn prepare(options: Options) -> Result<Provision> {
     {
         return Err("Tên interface WAN không hợp lệ.".into());
     }
-    let mut random = [0u8; 8];
-    getrandom::fill(&mut random).map_err(|_| "Không tạo được mã đường hầm.")?;
-    let id = format!("{:016x}", u64::from_be_bytes(random));
-    let router_key = key()?;
-    let client_key = key()?;
-    let router_private = Zeroizing::new(STANDARD.encode(router_key.as_bytes()));
-    let client_private = Zeroizing::new(STANDARD.encode(client_key.as_bytes()));
-    let router_public = STANDARD.encode(PublicKey::from(&router_key).as_bytes());
-    let client_public = STANDARD.encode(PublicKey::from(&client_key).as_bytes());
     let router_ip = options.router_ip;
-    let client_ip = Ipv4Addr::new(a, b, c, d + 1);
     let port = options.port;
-    let tunnel_endpoint = if endpoint.parse::<std::net::Ipv6Addr>().is_ok() {
-        format!("[{endpoint}]:{port}")
-    } else {
-        format!("{endpoint}:{port}")
-    };
-    let tunnel = Zeroizing::new(format!(
-        "[Interface]\nPrivateKey = {}\nAddress = {client_ip}/32\n\n[Peer]\nPublicKey = {router_public}\nAllowedIPs = {router_ip}/32\nEndpoint = {tunnel_endpoint}\nPersistentKeepalive = 25\n",
-        client_private.as_str(),
-    ));
+    let Keys {
+        client_ip,
+        router_private,
+        client_public,
+        tunnel,
+    } = keys(&endpoint, port, router_ip)?;
+    let [a, b, c, d] = router_ip.octets();
+    let id = new_id()?;
 
     let label = format!("studio-{id}");
     let interface = format!("wg-st-{}", &id[..8]);
@@ -183,7 +250,9 @@ pub fn prepare(options: Options) -> Result<Provision> {
         script.push_str(&format!(":local studioInput [/ip firewall filter find where chain=input];\n:if ([:len $studioInput] > 0) do={{ /ip firewall filter add {rule} place-before=[:pick $studioInput 0] }} else={{ /ip firewall filter add {rule} }};\n"));
     }
     if !options.reuse_ssl {
-        script.push_str(&format!("/ip service set api-ssl disabled=no port={api_port} address={client_ip}/32 certificate=[/certificate get $cert name];\n"));
+        // Không thay danh sách nguồn bằng mỗi IP VPN: như vậy LAN sẽ mất API-SSL. Đã có
+        // danh sách thì thêm vào; đang mở cho mọi nguồn thì thu về các dải riêng.
+        script.push_str(&format!("/ip service set api-ssl disabled=no port={api_port} certificate=[/certificate get $cert name];\n:local studioApiSources [/ip service get api-ssl address];\n:if ([:len $studioApiSources] > 0) do={{ /ip service set api-ssl address=($studioApiSources,[:toarray \"{client_ip}/32\"]) }} else={{ /ip service set api-ssl address=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 }};\n"));
     }
     if endpoint.ends_with(".mynetname.net") && endpoint.parse::<IpAddr>().is_err() {
         script.push_str("/ip cloud set ddns-enabled=yes;\n");
@@ -227,7 +296,14 @@ mod tests {
         let provision = prepare(options()).unwrap();
         assert_eq!(provision.profile.endpoint, "router.sn.mynetname.net");
         assert!(provision.tunnel.contains("AllowedIPs = 10.241.0.1/32"));
-        assert!(provision.script.contains("address=10.241.0.2/32"));
+        assert!(provision.script.contains("allowed-address=10.241.0.2/32"));
+        // api-ssl giữ các nguồn cũ (LAN), chỉ thêm IP client VPN.
+        assert!(provision
+            .script
+            .contains("($studioApiSources,[:toarray \"10.241.0.2/32\"])"));
+        assert!(!provision
+            .script
+            .contains("set api-ssl address=10.241.0.2/32"));
         assert!(provision.script.contains("ddns-enabled=yes"));
         assert!(provision.profile.ca_pem.contains("BEGIN CERTIFICATE"));
         assert!(!provision.profile.ca_pem.contains("PRIVATE KEY"));

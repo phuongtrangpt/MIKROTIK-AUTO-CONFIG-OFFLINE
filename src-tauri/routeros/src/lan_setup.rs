@@ -520,6 +520,10 @@ pub fn apply<C: Console>(
     if let Some(refusal) = phase_refusal(classify(&observe(console)?).0) {
         return Err(refusal);
     }
+    // Chứng chỉ và cấu hình mới đều ghi vào flash: router gần đầy thì dừng trước khi đổi.
+    if let (Some(flash), Some(memory)) = (report.hardware.free_flash, report.hardware.free_memory) {
+        crate::hardware::require_space(flash, memory, 0)?;
+    }
     let plan = plan(request, &report.ports, connected_port, host).map_err(|e| e.join(" "))?;
     let text = script(&plan, mac, unix);
     upload(console, &text)?;
@@ -747,6 +751,8 @@ mod tests {
             assert!(at(pair[0]) < at(pair[1]), "{pair:?}");
         }
         assert!(text.contains("admin-mac=48:A9:8A:01:02:03"));
+        // Cổng bridge mặc định hw=yes: không được tắt Hardware Offload.
+        assert!(!text.contains("hw=no"));
         for forbidden in [
             "ether1",
             "ether2",
@@ -830,6 +836,9 @@ mod tests {
         state: &'static str,
         truncate: bool,
         drop_on_execute: bool,
+        free_flash: u64,
+        /// Lệnh chứa chuỗi này hết giờ.
+        times_out: Option<&'static str>,
     }
 
     impl Fake {
@@ -842,6 +851,8 @@ mod tests {
                 state: "0|0|0|0|0|0|0|0|0|0|0|0",
                 truncate: false,
                 drop_on_execute: false,
+                free_flash: 7_000_000,
+                times_out: None,
             }
         }
 
@@ -853,6 +864,9 @@ mod tests {
     impl Console for Fake {
         fn command(&mut self, line: &str, _timeout: Duration) -> Result<String> {
             self.sent.push(line.to_string());
+            if self.times_out.is_some_and(|part| line.contains(part)) {
+                return Err("Hết thời gian chờ router chạy lệnh.".into());
+            }
             if line.contains(":execute") && self.drop_on_execute {
                 return Err("Router đã đóng phiên khi đang chạy lệnh.".into());
             }
@@ -877,8 +891,12 @@ mod tests {
                 format!("S1|{}", self.leftovers)
             } else if line.contains("device-mode") {
                 "S1|home|false|false".into()
-            } else if line.contains("/interface ethernet") {
-                (1..=5).map(|n| format!("P1|ether{n}\n")).collect()
+            } else if line.contains("free-hdd-space") {
+                format!("S1|16777216|{}", self.free_flash)
+            } else if line.contains("free-memory") {
+                "S1|134217728|90000000".into()
+            } else if line.contains("/interface ethernet get") {
+                (1..=5).map(|n| format!("P1|ether{n}|ether{n}\n")).collect()
             } else if let Some(first) = OBSERVE.iter().position(|query| line.contains(query)) {
                 let values: Vec<&str> = self.state.split('|').skip(first).take(3).collect();
                 format!("S1|{}", values.join("|"))
@@ -949,6 +967,28 @@ mod tests {
         }
         assert!(phase_refusal(Phase::Done).unwrap().contains("đã hoàn tất"));
         assert_eq!(phase_refusal(Phase::NotStarted), None);
+    }
+
+    #[test]
+    fn refuses_a_router_with_almost_no_flash_left() {
+        let mut fake = Fake::new();
+        fake.free_flash = 200_000;
+        assert!(run(&mut fake).unwrap_err().contains("flash"));
+        assert!(!fake.executed());
+    }
+
+    #[test]
+    fn a_hardware_query_that_times_out_does_not_fail_the_precheck() {
+        for part in ["architecture-name", "system package", "ethernet switch"] {
+            let mut fake = Fake::new();
+            fake.times_out = Some(part);
+            let report = precheck(&mut fake).unwrap();
+            assert_eq!(report.ports.len(), 5, "{part}");
+            // Đồng bộ lại một lần rồi thôi hỏi phần cứng.
+            assert_eq!(fake.sent.last().map(String::as_str), Some(":put \"\""));
+            run(&mut fake).unwrap();
+            assert!(fake.executed());
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "productName": "MikroTik Auto Config Studio",
-  "version": "2.0.0-alpha.5",
+  "version": "2.0.0-alpha.6",
   "identifier": "vn.vietphuong.mikrotikstudio",
   "build": {
     "frontendDist": "../desktop-dist",

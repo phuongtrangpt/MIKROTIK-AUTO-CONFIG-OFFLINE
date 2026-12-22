@@ -37,7 +37,12 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
           if(cmd==='router_precheck' && args.password==='test-only-lan-secret')
             return {identity:'MikroTik',version:'7.21.5',board:'RB951Ui-2HnD',versionOk:true,leftovers:[],deviceMode:null,
               ports:['ether1','ether2','ether3','ether4','ether5']};
-          if(cmd==='update_check') return '2.0.0-alpha.5';
+          if(cmd==='setup_state' && args.auth.caPem.includes('BEGIN CERTIFICATE')) return {identity:'MikroTik',version:'7.21.5',
+            ports:['ether1','ether2','ether3','ether4','ether5'],bridgePorts:['ether3','ether4','ether5'],gateway:'192.168.10.1/24',step1Done:true,
+            deviceMode:{mode:'home',fetch:false,scheduler:false},step3:{state:'none',part:0,total:0},step4:{state:'none',part:0,total:0}};
+          if(cmd==='netwatch_projects') return [];
+          if(cmd==='setup_wireguard'||cmd==='setup_netwatch') throw 'Không dùng trong bài thử này.';
+          if(cmd==='update_check') return '2.0.0-alpha.6';
           if(cmd==='update_install'){ args.progress.onmessage({downloaded:10,total:10}); return; }
           if(cmd==='router_info' && args.connection.host==='router.sn.mynetname.net' && args.connection.tlsName==='' && args.connection.caPem.includes('BEGIN CERTIFICATE')) return {identity:'LAB-RB5009',version:'7.21.5',board:'CHR',uptime:'1h'};
           if(cmd==='vpn_prepare') return {id:'0123456789abcdef',endpoint:args.options.endpoint,routerIp:args.options.routerIp,
@@ -53,7 +58,7 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
           throw new Error(cmd);
         },Channel:class {}}};""")
         page.goto(f'http://127.0.0.1:{server.server_port}/')
-        assert page.locator('#sideVer').inner_text()=='2.0.0-alpha.5'
+        assert page.locator('#sideVer').inner_text()=='2.0.0-alpha.6'
         page.locator('#desktopTheme').click()
         assert page.locator('html').get_attribute('data-theme')=='dark'
         page.locator('#studioUpdateClose').click()
@@ -90,6 +95,13 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         page.locator('#studioLanOpen').wait_for(state='visible',timeout=15000)
         assert 'Hoàn tất Bước 1' in page.locator('#studioLanStatus').inner_text()
         assert page.evaluate('window.__lan.request.wanPorts')==['ether1','ether2']
+        # Bước 2–4: bước sau bị khóa tới khi bước trước xong; không tràn ở 900px.
+        page.locator('#studioLanContinue').click()
+        page.wait_for_function("document.querySelector('#studioSetupState').textContent.includes('device-mode home')")
+        assert page.locator('#studioDeviceMode').is_enabled()
+        assert page.locator('#studioStep3').is_disabled() and page.locator('#studioStep4').is_disabled()
+        assert page.locator('#studioSetupVpn').is_disabled() and page.locator('#studioNwInstall').is_disabled()
+        assert page.evaluate("document.querySelector('.studio-dialog').scrollWidth<=document.querySelector('.studio-dialog').clientWidth")
         page.set_viewport_size({'width':1280,'height':850})
         page.locator('.studio-close button').click()
         page.locator('#desktopProjects').click()
