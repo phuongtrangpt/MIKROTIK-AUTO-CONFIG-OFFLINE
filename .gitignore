@@ -4,3 +4,4 @@
 /src-tauri/routeros/Cargo.lock
 __pycache__/
 .env
+src-tauri/gen/

@@ -134,6 +134,16 @@ CI `chr` đang đỏ từ commit `6a559e8`.
 - Đã xác nhận trên CHR: đăng nhập EC-SRP5 và từ chối mật khẩu sai; `:execute` chạy tiếp sau khi đóng phiên, kể cả ở `mode=home`; đưa cổng đang kết nối vào bridge rồi vào lại được; `device-mode/update` gửi qua MAC-Telnet và xác nhận bằng ngắt điện.
 - Chưa xác nhận: gửi/nhận broadcast trên card mạng Windows, và mọi thứ trên phần cứng thật.
 
+### Giai đoạn 2: dò MNDP và chọn router
+
+- `routeros/src/mndp.rs` (quét UDP 5678 trên mọi card vật lý), `routeros/src/precheck.rs` (kiểm tra chỉ đọc qua MAC-Telnet).
+- `src-tauri/src/discovery.rs` (lệnh `discover_routers`, `router_probe`, `router_precheck`), giao diện "Tìm router" trong `desktop.js`, cảnh báo trong `discovery.js`.
+- Chọn router: thử mở MAC-Telnet (chưa đăng nhập) để biết cổng có cho quản trị; đăng nhập rồi mới đọc được cấu hình cũ.
+- Wi-Fi chỉ để xem; kết nối MAC-Telnet bắt buộc qua dây.
+- Lệnh reset No Default Configuration chỉ cho sao chép, app không tự chạy.
+
+Thử tại nhà với RB951: cắm `ether2`, mở app, bấm **Tìm router**, đóng WinBox trước khi bấm **Kiểm tra router** (WinBox có thể giữ cổng 20561). Công cụ dòng lệnh `tests/router/spike.ps1` vẫn dùng được.
+
 ## Thiết bị thử nghiệm
 
 - Router chính: RB5009. Dòng phổ thông: hEX E50UG, RB951. Tất cả chạy RouterOS v7 (Bước 1 yêu cầu từ 7.17).

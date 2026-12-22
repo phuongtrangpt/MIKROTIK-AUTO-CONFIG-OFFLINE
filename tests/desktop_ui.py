@@ -7,6 +7,7 @@ import argparse
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--chromium', help='Optional executable path, defaults to the Playwright Chromium')
+parser.add_argument('--screenshot', help='Ghi ảnh màn hình chọn router ở cỡ cửa sổ tối thiểu')
 args = parser.parse_args()
 workspace = Path(__file__).resolve().parents[1]
 with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=workspace/'desktop-dist')) as server:
@@ -19,6 +20,13 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         page.on('dialog',lambda dialog:dialog.accept())
         page.add_init_script("""window.__TAURI__ = {core:{invoke:async (cmd,args)=>{
           if(cmd==='update_available') return true;
+          if(cmd==='discover_routers') return {warnings:[],adapters:[{name:'Ethernet',mac:'02:00:00:00:00:01',ip:'169.254.10.2',wired:true}],
+            routers:[{mac:'48:A9:8A:00:00:01',identity:'<b>RB951</b>',board:'RB951Ui-2HnD',version:'7.21.5 (long-term)',platform:'MikroTik',
+              port:'ether2',ip:null,uptime:5,adapter:'Ethernet',adapterMac:'02:00:00:00:00:01',wired:true}]};
+          if(cmd==='router_probe' && args.selection.mac==='48:A9:8A:00:00:01') return;
+          if(cmd==='router_precheck' && args.password==='test-only-discovery-secret')
+            return {identity:'OLD',version:'7.21.5',board:'RB951Ui-2HnD',versionOk:true,leftovers:[{label:'Bridge',count:1}],
+              deviceMode:{mode:'home',fetch:false,scheduler:false}};
           if(cmd==='update_check') return '2.0.0-alpha.5';
           if(cmd==='update_install'){ args.progress.onmessage({downloaded:10,total:10}); return; }
           if(cmd==='router_info' && args.connection.host==='router.sn.mynetname.net' && args.connection.tlsName==='' && args.connection.caPem.includes('BEGIN CERTIFICATE')) return {identity:'LAB-RB5009',version:'7.21.5',board:'CHR',uptime:'1h'};
@@ -39,6 +47,26 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         page.locator('#desktopTheme').click()
         assert page.locator('html').get_attribute('data-theme')=='dark'
         page.locator('#studioUpdateClose').click()
+        page.locator('#desktopDiscover').click()
+        page.locator('#studioFoundList li').wait_for(state='visible')
+        row=page.locator('#studioFoundList li').inner_text()
+        assert '<b>RB951</b>' in row and 'Chưa có IP' in row and 'ether2' in row and 'Ethernet' in row
+        page.locator('#studioFoundList').get_by_role('button',name='Chọn').click()
+        page.wait_for_function("document.querySelector('#studioProbeStatus').textContent.includes('cho phép quản trị')")
+        page.locator('#studioFoundPassword').fill('test-only-discovery-secret')
+        page.get_by_role('button',name='Kiểm tra router').click()
+        page.locator('#studioReset').wait_for(state='visible')
+        assert 'Bridge: 1' in page.locator('#studioPrecheckResult').inner_text()
+        assert page.locator('#studioFoundPassword').input_value()==''
+        page.context.grant_permissions(['clipboard-read','clipboard-write'])
+        page.locator('#studioResetCopy').click()
+        assert 'no-defaults=yes' in page.evaluate('navigator.clipboard.readText()')
+        page.set_viewport_size({'width':900,'height':600})
+        assert page.evaluate("document.querySelector('.studio-dialog').scrollWidth<=document.querySelector('.studio-dialog').clientWidth")
+        assert page.evaluate("document.documentElement.scrollWidth<=900")
+        if args.screenshot: page.screenshot(path=args.screenshot)
+        page.set_viewport_size({'width':1280,'height':850})
+        page.locator('.studio-close button').click()
         page.locator('#desktopProjects').click()
         page.locator('#studioProjectName').fill('Khách hàng A')
         page.locator('#studioProjectSave').click()

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod discovery;
 mod project_vpn;
 mod updates;
 
@@ -61,6 +62,9 @@ fn main() {
             project_vpn::vpn_script,
             project_vpn::vpn_connect,
             project_vpn::vpn_disconnect,
+            discovery::discover_routers,
+            discovery::router_probe,
+            discovery::router_precheck,
             updates::update_available,
             updates::update_check,
             updates::update_install

@@ -75,7 +75,7 @@ Linux-oriented tests (run by CI):
 bash tests/api_tls.sh                                  # the #[ignore]d API-SSL test with a throwaway cert
 python3 tests/desktop_ui.py                            # Playwright, needs desktop-dist; mocks window.__TAURI__
 python3 tests/chr/smoke.py <chr-7.21.5.img> [--mode pcc|failover|recursive]   # imports generated scripts into RouterOS CHR under QEMU
-python3 tests/chr/mactelnet.py <chr-7.21.5.img> <mactelnet_spike>   # MAC-Telnet, :execute, device-mode; needs a TAP device (see CI job)
+python3 tests/chr/mactelnet.py <chr-7.21.5.img> <mactelnet_spike>   # MNDP, precheck, MAC-Telnet, :execute, device-mode; needs a TAP device (see CI job)
 ```
 
 Node tests only check generated text. Changes to RouterOS syntax or rule ordering are verified by the CHR smoke test (`tests/chr/fixtures.cjs` builds its inputs).
@@ -89,7 +89,7 @@ No modules or bundler. Each file attaches a global, and the logic files also set
 - `core.js` (`MTCore`): pure logic, no DOM. `defaultState()` defines the config shape, `validate()` returns errors, `createStageScripts()` / `render()` emit RouterOS commands. All user input placed into a script goes through the quoting and validation helpers (`q`, `validText`, `safeIdentifier`).
 - `app.js`: the wizard UI over one state object; renders HTML strings and handles events by delegation.
 - `update.js` (`MTUpdater`): GitHub Releases check for the web build only.
-- `wireguard.js`, `rollback.js`, `desktop.js` (`MTWireGuard`, `MTRollback`, `MTDesktop`): desktop only.
+- `wireguard.js`, `rollback.js`, `discovery.js`, `desktop.js` (`MTWireGuard`, `MTRollback`, `MTDiscovery`, `MTDesktop`): desktop only.
 
 `app.js` detects the desktop build by the presence of `window.MTDesktop` and hands it a small set of callbacks through `MTDesktop.start({...})`. `desktop.js` is the only file that calls Rust (`window.__TAURI__.core.invoke`).
 

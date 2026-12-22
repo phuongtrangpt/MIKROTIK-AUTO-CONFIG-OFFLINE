@@ -111,4 +111,9 @@ jobs:
       - run: bash tests/api_tls.sh
       - run: pip install 'playwright>=1.56,<2'
       - run: node scripts/prepare-desktop.cjs
-      - run: python tests/desktop_ui.py --chromium "$(command -v google-chrome)"
+      - run: python tests/desktop_ui.py --chromium "$(command -v google-chrome)" --screenshot "$RUNNER_TEMP/discovery-900x600.png"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ui-screenshot
+          path: ${{ runner.temp }}/discovery-900x600.png
+          if-no-files-found: error

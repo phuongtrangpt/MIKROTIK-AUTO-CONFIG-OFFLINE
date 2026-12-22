@@ -69,5 +69,12 @@
 #studioVpnOutput button{align-self:start}
 #studioRouterResult li{padding:7px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 #studioUpdateProgress{width:100%;margin:0 0 10px}
+#studioFoundList,#studioFoundWarnings,#studioPrecheckResult{padding:0;list-style:none;overflow-wrap:anywhere}
+#studioFoundList li{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);padding:9px 0}
+#studioFoundList span{flex:1;min-width:0}
+#studioFoundList strong,#studioFoundList small{display:block}
+#studioFoundList small{color:var(--muted)}
+#studioFoundWarnings li{margin:8px 0}
+[data-theme="dark"] #studioFoundWarnings .callout.danger{background:#3a1f26;border-color:#7a3b46;color:#ffc4ca}
 [data-theme="dark"] :is(.wan-card,.badge-lite,.summary-panel,.update-panel .note){background:var(--panel);border-color:var(--line);color:var(--ink)}
 [data-theme="dark"] :is(.card-head,.summary-title,.summary-row,.badge-lite,.eyebrow,.welcome-kicker){color:var(--muted)}

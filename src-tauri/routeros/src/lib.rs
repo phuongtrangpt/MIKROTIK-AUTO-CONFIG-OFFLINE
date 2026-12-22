@@ -1,6 +1,8 @@
 mod codec;
 mod ecsrp5;
 pub mod mactelnet;
+pub mod mndp;
+pub mod precheck;
 pub mod project_vpn;
 
 use native_tls::{Certificate, Protocol, TlsConnector, TlsStream};

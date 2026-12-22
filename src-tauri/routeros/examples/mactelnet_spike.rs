@@ -11,11 +11,16 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use studio_routeros::mactelnet::{parse_mac, Result, Session, Target};
+use studio_routeros::{
+    mactelnet::{parse_mac, Result, Session, Target},
+    mndp,
+    precheck::precheck,
+};
 use zeroize::Zeroizing;
 
 const QUICK: Duration = Duration::from_secs(20);
-const USAGE: &str = "Cách dùng: mactelnet_spike <check|execute-test|bridge-test|device-mode> \
+const USAGE: &str =
+    "Cách dùng: mactelnet_spike <check|execute-test|bridge-test|device-mode|scan|precheck> \
 --bind <IPv4> --local-mac <MAC> --router-mac <MAC> [--user admin] [--port etherN] [--set \"...\"]";
 
 struct Options {
@@ -61,12 +66,14 @@ fn options() -> Result<Options> {
             return Err("--port phải có dạng etherN.".into());
         }
     }
+    let scanning = command == "scan";
     Ok(Options {
         command,
         target: Target {
             bind: bind.ok_or(USAGE)?,
             local_mac: local.ok_or(USAGE)?,
-            router_mac: router.ok_or(USAGE)?,
+            // Lệnh scan chưa biết router nên không cần --router-mac.
+            router_mac: router.or(scanning.then_some([0; 6])).ok_or(USAGE)?,
         },
         user,
         port,
@@ -203,6 +210,42 @@ fn bridge_test(router: &Router) -> Result<()> {
     expect(&mut session, &in_bridge, "0", "đã trả cổng về như cũ")
 }
 
+/// Dò MNDP như màn hình chọn router, in mỗi router một dòng.
+fn scan(target: Target) -> Result<()> {
+    let adapter = mndp::Adapter {
+        bind: target.bind,
+        mac: target.local_mac,
+    };
+    let result = mndp::scan(&[adapter], Duration::from_secs(4));
+    if !result.failed.is_empty() {
+        return Err("Không mở được cổng UDP 5678.".into());
+    }
+    for found in result.found {
+        let n = found.neighbor;
+        println!(
+            "MNDP mac={} port={} ip={} board={:?} version={:?} identity={:?}",
+            n.mac,
+            n.port,
+            n.ip.as_deref().unwrap_or("-"),
+            n.board,
+            n.version,
+            n.identity
+        );
+    }
+    Ok(())
+}
+
+fn report(router: &Router) -> Result<()> {
+    let found = precheck(&mut router.login()?)?;
+    println!(
+        "version_ok={} version={:?}",
+        found.version_ok, found.version
+    );
+    println!("leftovers={:?}", found.leftovers);
+    println!("device_mode={:?}", found.device_mode);
+    Ok(())
+}
+
 /// Gửi yêu cầu đổi device-mode rồi giữ phiên trong lúc người dùng xác nhận vật lý.
 fn device_mode(router: &Router) -> Result<()> {
     let mut session = router.login()?;
@@ -223,6 +266,9 @@ fn device_mode(router: &Router) -> Result<()> {
 
 fn run() -> Result<()> {
     let options = options()?;
+    if options.command == "scan" {
+        return scan(options.target);
+    }
     let password = match env::var("STUDIO_ROUTER_PASSWORD") {
         Ok(password) => password,
         Err(_) => rpassword::prompt_password("Mật khẩu router: ")
@@ -237,6 +283,7 @@ fn run() -> Result<()> {
         "execute-test" => execute_test(&router),
         "bridge-test" => bridge_test(&router),
         "device-mode" => device_mode(&router),
+        "precheck" => report(&router),
         _ => Err(USAGE.into()),
     }
 }

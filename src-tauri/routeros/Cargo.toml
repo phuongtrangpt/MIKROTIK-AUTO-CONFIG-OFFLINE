@@ -13,6 +13,7 @@ rcgen = "0.13"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 num-bigint = "0.4"
 sha2 = "0.10"
+socket2 = "0.6"
 
 [dev-dependencies]
 rpassword = "7"

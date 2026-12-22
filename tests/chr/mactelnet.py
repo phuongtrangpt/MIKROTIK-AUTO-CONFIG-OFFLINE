@@ -91,6 +91,25 @@ def main():
             console.check('[:len [/ip address find where interface=ether2]] = 0')
             tool = Tool(args.binary, args.tap)
 
+            found = tool.run('scan')
+            row = next((line for line in found.splitlines() if f'mac={ROUTER_MAC.upper()}' in line), '')
+            if ' port=ether2 ' not in row or ' ip=- ' not in row:
+                raise AssertionError('MNDP phải thấy router không có IP qua ether2')
+            print('PASS MNDP thấy router chưa có địa chỉ IP', flush=True)
+
+            clean = tool.run('precheck')
+            for wanted in ('version_ok=true', 'leftovers=[]', 'device_mode=Some('):
+                if wanted not in clean:
+                    raise AssertionError(f'precheck router trống thiếu {wanted}')
+            console.command('/interface bridge add name=studio-old')
+            console.command('/ip firewall filter add chain=input action=accept comment=studio-old')
+            dirty = tool.run('precheck')
+            if 'label: "Bridge", count: 1' not in dirty or 'label: "Rule firewall filter", count: 1' not in dirty:
+                raise AssertionError('precheck phải phát hiện cấu hình cũ')
+            console.command('/interface bridge remove [find where name=studio-old]')
+            console.command('/ip firewall filter remove [find where comment=studio-old]')
+            print('PASS kiểm tra trước: phân biệt router trống và router còn cấu hình cũ', flush=True)
+
             tool.run('check')
             refused = tool.run('check', password='sai-mat-khau', fails=True)
             if 'Sai tài khoản hoặc mật khẩu' not in refused and 'từ chối đăng nhập' not in refused:

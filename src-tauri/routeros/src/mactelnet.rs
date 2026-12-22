@@ -339,6 +339,12 @@ impl Session {
         Ok(session)
     }
 
+    /// Chỉ mở rồi đóng phiên, chưa đăng nhập: router trả lời nghĩa là cổng đang cắm
+    /// được phép quản trị qua MAC-Telnet.
+    pub fn probe(target: Target) -> Result<()> {
+        Self::open(target).map(drop)
+    }
+
     fn open(target: Target) -> Result<Self> {
         let socket = UdpSocket::bind(SocketAddr::from((target.bind, PORT))).map_err(|_| {
             "Không mở được cổng UDP 20561 (WinBox hoặc công cụ khác đang giữ cổng?).".to_string()

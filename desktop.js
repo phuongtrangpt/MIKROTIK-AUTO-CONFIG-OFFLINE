@@ -36,6 +36,34 @@ window.MTDesktop = {
         <div class="btn-row"><button class="btn btn-primary" id="studioProjectSave">Lưu cấu hình hiện tại</button></div>
         <ul id="studioProjectList"></ul>
       </section>
+      <section id="studioDiscovery" hidden>
+        <h2>Tìm router qua dây mạng</h2>
+        <p class="hint">Cắm dây mạng từ máy tính vào một cổng LAN của router. Router chưa có địa chỉ IP vẫn được tìm thấy. Nếu Windows Tường lửa hỏi, cho phép cả mạng Công cộng vì cáp cắm thẳng thường bị xếp vào loại này.</p>
+        <div class="btn-row"><button class="btn btn-primary" id="studioScan" type="button">Quét lại</button></div>
+        <label class="checkrow"><input id="studioScanAuto" type="checkbox" checked> Tự động cập nhật khi cắm thêm dây mạng</label>
+        <p id="studioScanStatus" role="status"></p>
+        <p id="studioScanAdapters" class="hint"></p>
+        <ul id="studioFoundList"></ul>
+        <div id="studioFound" hidden>
+          <h3 id="studioFoundTitle"></h3>
+          <ul id="studioFoundWarnings"></ul>
+          <p id="studioProbeStatus" role="status"></p>
+          <form id="studioFoundForm">
+            <div class="studio-grid">
+              <div class="field"><label for="studioFoundUser">Tài khoản RouterOS</label><input id="studioFoundUser" required maxlength="64" value="admin" autocomplete="off"></div>
+              <div class="field"><label for="studioFoundPassword">Mật khẩu RouterOS</label><input id="studioFoundPassword" type="password" maxlength="128" autocomplete="off"></div>
+            </div>
+            <p class="hint">Phiên MAC-Telnet không được mã hóa: chỉ dùng khi máy tính cắm thẳng vào router. Thao tác này chỉ đọc, không đổi cấu hình.</p>
+            <button class="btn btn-primary" type="submit" id="studioPrecheck">Kiểm tra router</button>
+          </form>
+          <p id="studioPrecheckStatus" role="status"></p>
+          <ul id="studioPrecheckResult"></ul>
+          <div id="studioReset" hidden>
+            <p class="hint">Sao lưu nếu cần giữ cấu hình cũ, rồi chạy lệnh sau trong Terminal của WinBox. Lệnh xóa toàn bộ cấu hình và khởi động lại router.</p>
+            <button class="btn btn-outline" id="studioResetCopy" type="button">Sao chép lệnh reset No Default Configuration</button>
+          </div>
+        </div>
+      </section>
       <section id="studioRemote" hidden>
         <h2 id="studioRemoteTitle">Quản trị dự án</h2>
         <p id="studioRemoteStatus" role="status"></p>
@@ -185,6 +213,8 @@ window.MTDesktop = {
       byId('studioRouter').hidden = section !== 'router';
       byId('studioRemote').hidden = section !== 'remote';
       byId('studioWireGuard').hidden = section !== 'wireguard';
+      byId('studioDiscovery').hidden = section !== 'discovery';
+      if (section !== 'discovery') stopScan();
       if (!dialog.open) dialog.showModal();
     }
     function projectList() {
@@ -473,6 +503,173 @@ window.MTDesktop = {
     };
     byId('studioVpnDownload').onclick = () => download(byId('studioVpnScript').value,'WireGuard_RouterOS7.rsc','text/plain;charset=utf-8');
 
+    const discovery = window.MTDiscovery;
+    let found = new Map();
+    let selected;
+    let listSignature;
+    let scanTimer;
+    let scanSession = 0;
+    let scanning = false;
+    let telnetBusy = false;
+
+    const line = (text, className) => {
+      const item = document.createElement('li');
+      item.textContent = text;
+      if (className) item.className = className;
+      return item;
+    };
+    function stopScan() {
+      scanSession++;
+      clearTimeout(scanTimer);
+    }
+    const discoveryOpen = () => dialog.open && !byId('studioDiscovery').hidden;
+    function scheduleScan() {
+      clearTimeout(scanTimer);
+      if (discoveryOpen() && byId('studioScanAuto').checked) scanTimer = setTimeout(scan, 3000);
+    }
+    async function scan() {
+      clearTimeout(scanTimer);
+      if (scanning) return;
+      scanning = true;
+      const session = scanSession;
+      const button = byId('studioScan');
+      const status = byId('studioScanStatus');
+      button.disabled = true;
+      if (!found.size) status.textContent = 'Đang quét…';
+      try {
+        const result = await invoke('discover_routers');
+        if (session !== scanSession) return;
+        found = discovery.merge(found, result.routers, Date.now());
+        const cards = result.adapters.map(card => card.name + (card.wired ? '' : ' (Wi-Fi)') + ': ' + (card.ip || 'đang chờ Windows cấp địa chỉ'));
+        byId('studioScanAdapters').textContent = cards.length ? 'Card đang kết nối · ' + cards.join(' · ') : '';
+        const summary = !result.adapters.length
+          ? 'Chưa có card mạng nào được kết nối. Hãy cắm dây mạng.'
+          : found.size ? 'Tìm thấy ' + found.size + ' router.' : 'Chưa thấy router. Kiểm tra dây mạng và Windows Tường lửa.';
+        const text = [summary, ...result.warnings].join(' ');
+        if (status.textContent !== text) status.textContent = text;
+        renderFound();
+      } catch (error) {
+        if (session === scanSession) status.textContent = String(error);
+      } finally {
+        scanning = false;
+        button.disabled = false;
+        // Màn hình vừa được mở lại trong lúc lượt cũ còn chạy thì quét ngay.
+        if (session !== scanSession && discoveryOpen()) scan();
+        else scheduleScan();
+      }
+    }
+    // Chỉ vẽ lại khi dữ liệu đổi để không mất vị trí bàn phím giữa các lượt quét.
+    function renderFound() {
+      const routers = discovery.sorted(found);
+      const signature = JSON.stringify([selected && discovery.key(selected), routers.map(router => ({...router, uptime: 0}))]);
+      if (signature === listSignature) return;
+      listSignature = signature;
+      byId('studioFoundList').replaceChildren(...routers.map(router => {
+        const item = document.createElement('li');
+        const info = document.createElement('span');
+        const title = document.createElement('strong');
+        title.textContent = [router.identity || 'Chưa đặt tên', router.board, 'RouterOS ' + router.version].filter(Boolean).join(' · ');
+        const detail = document.createElement('small');
+        detail.textContent = ['MAC ' + router.mac, router.ip ? 'IP ' + router.ip : 'Chưa có IP',
+          router.port ? 'Cổng router ' + router.port : '', 'Card ' + router.adapter].filter(Boolean).join(' · ');
+        info.append(title, detail);
+        const choose = document.createElement('button');
+        choose.type = 'button';
+        choose.className = 'btn btn-outline btn-small';
+        const current = selected && discovery.key(selected) === discovery.key(router);
+        choose.textContent = current ? 'Đang chọn' : 'Chọn';
+        choose.setAttribute('aria-pressed', String(Boolean(current)));
+        choose.onclick = () => selectRouter(router);
+        item.append(info, choose);
+        return item;
+      }));
+    }
+    const selectionOf = router => ({mac: router.mac, adapterMac: router.adapterMac});
+    function setTelnetBusy(busy) {
+      telnetBusy = busy;
+      byId('studioPrecheck').disabled = busy || !discovery.canConnect(selected);
+    }
+    async function selectRouter(router) {
+      if (telnetBusy) return;
+      selected = router;
+      renderFound();
+      byId('studioFound').hidden = false;
+      byId('studioFoundTitle').textContent = (router.identity || 'Router') + ' · ' + router.mac;
+      const wanPorts = state().wan.map(wan => wan.port);
+      byId('studioFoundWarnings').replaceChildren(...discovery.warnings(router, wanPorts)
+        .map(warning => line(warning.text, 'callout ' + (warning.level === 'danger' ? 'danger' : 'warn'))));
+      byId('studioFoundForm').reset();
+      byId('studioPrecheckStatus').textContent = '';
+      byId('studioPrecheckResult').replaceChildren();
+      byId('studioReset').hidden = true;
+      const status = byId('studioProbeStatus');
+      if (!discovery.canConnect(router)) {
+        status.textContent = '';
+        setTelnetBusy(false);
+        return;
+      }
+      setTelnetBusy(true);
+      status.textContent = 'Đang thử mở MAC-Telnet qua cổng này…';
+      try {
+        await invoke('router_probe', {selection: selectionOf(router)});
+        status.textContent = 'Cổng này cho phép quản trị qua MAC-Telnet.';
+      } catch (error) {
+        status.textContent = 'Không mở được MAC-Telnet. Có thể đang cắm vào cổng WAN bị chặn: hãy chuyển sang cổng LAN. ' + String(error);
+      } finally {
+        setTelnetBusy(false);
+      }
+    }
+    byId('studioFoundForm').onsubmit = async event => {
+      event.preventDefault();
+      if (telnetBusy || !selected || !discovery.canConnect(selected)) return;
+      const username = byId('studioFoundUser').value.trim();
+      const password = byId('studioFoundPassword').value;
+      const status = byId('studioPrecheckStatus');
+      const result = byId('studioPrecheckResult');
+      result.replaceChildren();
+      byId('studioReset').hidden = true;
+      setTelnetBusy(true);
+      status.textContent = 'Đang đăng nhập và đọc cấu hình router…';
+      try {
+        const report = await invoke('router_precheck', {selection: selectionOf(selected), username, password});
+        const mode = report.deviceMode;
+        result.append(line(report.identity + ' · ' + report.board + ' · RouterOS ' + report.version));
+        if (mode) {
+          result.append(line('device-mode ' + mode.mode + ' · fetch ' + (mode.fetch ? 'bật' : 'tắt') + ' · scheduler ' + (mode.scheduler ? 'bật' : 'tắt')));
+        }
+        if (!report.versionOk) {
+          status.textContent = 'Cần RouterOS từ 7.17. Hãy nâng cấp router trước.';
+        } else if (report.leftovers.length) {
+          status.textContent = 'Router còn cấu hình cũ, cần reset No Default Configuration trước khi nạp mới.';
+          for (const item of report.leftovers) result.append(line(item.label + ': ' + item.count));
+          byId('studioReset').hidden = false;
+        } else {
+          status.textContent = 'Router đang trống, sẵn sàng cho bước cài đặt LAN.';
+        }
+      } catch (error) {
+        status.textContent = String(error);
+      } finally {
+        byId('studioFoundPassword').value = '';
+        setTelnetBusy(false);
+      }
+    };
+    byId('studioResetCopy').onclick = () => copyScript('/system reset-configuration no-defaults=yes\n');
+    byId('studioScan').onclick = () => scan();
+    byId('studioScanAuto').onchange = scheduleScan;
+    dialog.addEventListener('close', stopScan);
+    dialog.querySelector('.studio-close').addEventListener('submit', stopScan);
+    button('desktopDiscover', 'Tìm router').onclick = () => {
+      found = new Map();
+      selected = undefined;
+      listSignature = undefined;
+      byId('studioFound').hidden = true;
+      byId('studioFoundList').replaceChildren();
+      byId('studioScanStatus').textContent = '';
+      byId('studioScanAdapters').textContent = '';
+      show('discovery');
+      scan();
+    };
+
     function setManaged(connection) {
       managed = connection;
       const isManaged = Boolean(connection);
@@ -642,7 +839,7 @@ window.MTDesktop = {
     };
     function clearCredentials() {
       managed = undefined;
-      for (const id of ['studioRemotePassword','studioPassword','studioBackupPassword','studioPppPassword']) byId(id).value = '';
+      for (const id of ['studioRemotePassword','studioPassword','studioBackupPassword','studioPppPassword','studioFoundPassword']) byId(id).value = '';
     }
     dialog.querySelector('.studio-close').addEventListener('submit', clearCredentials);
     dialog.addEventListener('close', clearCredentials);
