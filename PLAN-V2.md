@@ -1,6 +1,6 @@
 # Kế hoạch V2: Zero-Touch và Trung tâm quản trị
 
-Nhánh `develop/v2-tauri`. Trạng thái: thứ tự cài đặt 5 bước đã chốt; Giai đoạn 0 đã sửa trên máy, chờ CI (CHR) xác nhận.
+Nhánh `develop/v2-tauri`. Trạng thái: thứ tự cài đặt 5 bước đã chốt; Giai đoạn 0 xong (commit `9cb8720`, CI xanh ngày 22/12/2026). Giai đoạn 1: đã có công cụ thử, đang kiểm trên CHR; router thật (RB951) chưa thử.
 
 ## Phân hệ A: Cài đặt lần đầu (thứ tự đã chốt)
 
@@ -125,6 +125,12 @@ CI `chr` đang đỏ từ commit `6a559e8`.
 7. Cập nhật test Node; chạy toàn bộ. Máy này không có `cargo`; CHR chạy trên CI.
 
 Đang có sẵn: `README.md` sửa chưa commit; commit `296f289` (`CLAUDE.md`) chưa push.
+
+### Giai đoạn 1: công cụ thử
+
+- Module: `src-tauri/routeros/src/mactelnet.rs`, `ecsrp5.rs`; công cụ `examples/mactelnet_spike.rs`.
+- CHR: `tests/chr/mactelnet.py` (job CI `mactelnet`).
+- Router thật: `tests/router/spike.ps1` (`check`, `execute-test`, `bridge-test`, `device-mode`).
 
 ## Thiết bị thử nghiệm
 

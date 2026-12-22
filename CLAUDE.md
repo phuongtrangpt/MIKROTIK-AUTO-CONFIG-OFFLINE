@@ -28,6 +28,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Đường quản trị:** luôn giữ ít nhất một cổng LAN untagged để vào lại bằng WinBox.
 - **Router đang chạy:** nhắc dùng Safe Mode, sao lưu trước, và kiểm tra bằng phiên quản trị thứ hai. Cơ chế hẹn khôi phục (`rollback.js`) phải tạo xong bản sao lưu mã hóa rồi mới đặt scheduler.
 - **API:** mọi thao tác thay đổi phải qua API-SSL có xác minh chứng chỉ. Không thêm tùy chọn bỏ qua xác minh.
+  - **Ngoại lệ duy nhất, khởi tạo lần đầu qua cáp trực tiếp:** router mới reset chưa có IP và `api-ssl` được cấu hình bằng MAC-Telnet (`routeros/src/mactelnet.rs`). MAC-Telnet không mã hóa phiên nên chỉ dùng khi máy tính cắm thẳng vào router; khi `api-ssl` đã thông thì mọi bước sau quay về API-SSL.
 - **Bí mật:** không đưa mật khẩu, khóa hay nội dung lỗi do router trả về vào log, giao diện hoặc repo.
 - **WinBox 8291 (hành vi hiện tại):** `core.js` luôn mở TCP 8291 từ mọi nguồn, kể cả WAN, khi tùy chọn `remoteWinbox` đang tắt; test `tests/v2-routing.test.cjs` đang kiểm tra đúng hành vi này. Không mở thêm cổng quản trị nào ra WAN, và chỉ đổi hành vi 8291 khi người dùng yêu cầu.
 - **Kiểm chứng:** thay đổi cú pháp hay thứ tự lệnh phải có test Node và chạy CHR; chưa chạy được thì nói rõ.
@@ -74,6 +75,7 @@ Linux-oriented tests (run by CI):
 bash tests/api_tls.sh                                  # the #[ignore]d API-SSL test with a throwaway cert
 python3 tests/desktop_ui.py                            # Playwright, needs desktop-dist; mocks window.__TAURI__
 python3 tests/chr/smoke.py <chr-7.21.5.img> [--mode pcc|failover|recursive]   # imports generated scripts into RouterOS CHR under QEMU
+python3 tests/chr/mactelnet.py <chr-7.21.5.img> <mactelnet_spike>   # MAC-Telnet, :execute, device-mode; needs a TAP device (see CI job)
 ```
 
 Node tests only check generated text. Changes to RouterOS syntax or rule ordering are verified by the CHR smoke test (`tests/chr/fixtures.cjs` builds its inputs).

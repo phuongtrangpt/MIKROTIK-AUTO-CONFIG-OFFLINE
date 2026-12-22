@@ -1,0 +1,130 @@
+"""Thử MAC-Telnet EC-SRP5, :execute và device-mode trên RouterOS CHR.
+
+ether2 của CHR nối với card TAP trên máy chạy test và không có địa chỉ IP,
+giống router mới reset đang cắm cáp vào máy tính. Cần chuẩn bị TAP trước
+(xem job mactelnet trong .github/workflows/v2-desktop-ci.yml).
+"""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+from smoke import ANSI, Console, stop_guest
+
+PASSWORD = 'StudioLab-62159'
+ROUTER_MAC = '52:54:00:12:00:02'
+
+
+def start(disk, qemu, tap):
+    command = [qemu, '-display', 'none', '-vga', 'none', '-monitor', 'none', '-serial', 'stdio', '-m', '256',
+               '-drive', f'file={disk},format=raw,if=ide,cache=writethrough',
+               '-netdev', 'user,id=net1,net=10.16.1.0/24',
+               '-device', 'e1000,netdev=net1,mac=52:54:00:12:00:01',
+               '-netdev', f'tap,id=net2,ifname={tap},script=no,downscript=no',
+               '-device', f'e1000,netdev=net2,mac={ROUTER_MAC}']
+    return Console(subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, bufsize=0))
+
+
+class Tool:
+    def __init__(self, binary, tap):
+        local = Path(f'/sys/class/net/{tap}/address').read_text().strip()
+        self.base = [str(binary)]
+        self.options = ['--bind', '0.0.0.0', '--local-mac', local, '--router-mac', ROUTER_MAC]
+        self.environment = dict(os.environ, STUDIO_ROUTER_PASSWORD=PASSWORD)
+
+    def command(self, name, *extra):
+        return self.base + [name] + self.options + list(extra)
+
+    def run(self, name, *extra, password=None, fails=False):
+        environment = dict(self.environment)
+        if password is not None:
+            environment['STUDIO_ROUTER_PASSWORD'] = password
+        result = subprocess.run(self.command(name, *extra), env=environment, capture_output=True,
+                                text=True, timeout=180)
+        output = result.stdout + result.stderr
+        print(f'--- {name} (mã thoát {result.returncode})\n{output}', flush=True)
+        if (result.returncode != 0) != fails:
+            raise AssertionError(f'{name}: mã thoát không như mong đợi')
+        return output
+
+
+def power_cycle_for_device_mode(console, tool, setting, disk, qemu, tap):
+    """Gửi yêu cầu device-mode qua MAC-Telnet rồi ngắt điện máy ảo để xác nhận."""
+    process = subprocess.Popen(tool.command('device-mode', '--set', setting), env=tool.environment,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        for line in process.stdout:
+            print(line, end='', flush=True)
+            if line.strip() == 'CHO_XAC_NHAN':
+                break
+        else:
+            raise AssertionError('Công cụ dừng trước khi router yêu cầu xác nhận')
+        time.sleep(3)
+        stop_guest(console)
+    finally:
+        process.kill()
+        process.wait()
+    console = start(disk, qemu, tap)
+    console.password = PASSWORD
+    console.login()
+    return console
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('image', type=Path)
+    parser.add_argument('binary', type=Path)
+    parser.add_argument('--qemu', default='qemu-system-x86_64')
+    parser.add_argument('--tap', default='studiotap')
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='studio-mactelnet-') as directory:
+        disk = Path(directory) / 'router.img'
+        shutil.copyfile(args.image, disk)
+        console = start(disk, args.qemu, args.tap)
+        try:
+            console.login()
+            console.command('/ip dhcp-client remove [find]')
+            console.check('[:len [/ip address find where interface=ether2]] = 0')
+            tool = Tool(args.binary, args.tap)
+
+            tool.run('check')
+            refused = tool.run('check', password='sai-mat-khau', fails=True)
+            if 'Sai tài khoản hoặc mật khẩu' not in refused and 'từ chối đăng nhập' not in refused:
+                raise AssertionError('Mật khẩu sai phải bị báo là đăng nhập thất bại')
+            print('PASS MAC-Telnet EC-SRP5 đăng nhập đúng và từ chối mật khẩu sai', flush=True)
+
+            tool.run('execute-test')
+            tool.run('bridge-test', '--port', 'ether2')
+            console.check('[:len [/interface bridge find where name=studio-spike]] = 0')
+            print('PASS :execute chạy nền, đổi cổng đang kết nối mà vẫn vào lại được', flush=True)
+
+            # Bước 1 thật chạy trên router mode=home, nơi scheduler bị tắt.
+            console = power_cycle_for_device_mode(console, tool, 'mode=home', disk, args.qemu, args.tap)
+            print(console.command('/system/device-mode/print'), flush=True)
+            console.check('[/system/device-mode/get mode] = "home"')
+            console.check('[/system/device-mode/get scheduler] = false')
+            print('PASS device-mode: xác nhận bằng ngắt điện, router sang mode=home', flush=True)
+
+            tool.run('execute-test')
+            tool.run('bridge-test', '--port', 'ether2')
+            print('PASS :execute vẫn chạy khi scheduler bị device-mode tắt', flush=True)
+
+            console = power_cycle_for_device_mode(console, tool, 'fetch=yes scheduler=yes',
+                                                  disk, args.qemu, args.tap)
+            print(console.command('/system/device-mode/print'), flush=True)
+            console.check('[/system/device-mode/get fetch] = true')
+            console.check('[/system/device-mode/get scheduler] = true')
+            print('PASS device-mode: bật fetch và scheduler qua MAC-Telnet', flush=True)
+        except Exception:
+            print(ANSI.sub(b'', console.transcript[-12000:]).decode(errors='replace'), flush=True)
+            raise
+        finally:
+            stop_guest(console)
+
+
+if __name__ == '__main__':
+    main()
