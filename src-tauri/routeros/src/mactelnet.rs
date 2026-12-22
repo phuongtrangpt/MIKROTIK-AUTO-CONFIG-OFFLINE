@@ -291,6 +291,17 @@ fn output_before(text: &str, marker: &str, sent: &str) -> Option<String> {
     None
 }
 
+/// Nơi chạy được lệnh RouterOS một dòng: phiên thật hoặc router giả trong test.
+pub trait Console {
+    fn command(&mut self, line: &str, timeout: Duration) -> Result<String>;
+}
+
+impl Console for Session {
+    fn command(&mut self, line: &str, timeout: Duration) -> Result<String> {
+        Session::command(self, line, timeout)
+    }
+}
+
 pub struct Session {
     socket: UdpSocket,
     target: Target,

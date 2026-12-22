@@ -14,6 +14,8 @@
     'hEX E50UG': ['ether1','ether2','ether3','ether4','ether5'],
     'hEX RB750Gr3': ['ether1','ether2','ether3','ether4','ether5'],
     'hAP ac2': ['ether1','ether2','ether3','ether4','ether5'],
+    'RB951Ui-2HnD': ['ether1','ether2','ether3','ether4','ether5'],
+    'RB951Ui-2nD': ['ether1','ether2','ether3','ether4','ether5'],
     'CCR2116': ['ether1','ether2','ether3','ether4','ether5','ether6','ether7','ether8','ether9','ether10','ether11','ether12','ether13','sfp-sfpplus1','sfp-sfpplus2','sfp-sfpplus3','sfp-sfpplus4'],
     'Tùy chỉnh': ['ether1','ether2','ether3','ether4','ether5']
   };

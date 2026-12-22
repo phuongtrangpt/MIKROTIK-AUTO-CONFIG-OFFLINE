@@ -65,6 +65,10 @@ fn main() {
             discovery::discover_routers,
             discovery::router_probe,
             discovery::router_precheck,
+            discovery::lan_apply,
+            discovery::lan_status,
+            discovery::lan_renew,
+            discovery::lan_verify,
             updates::update_available,
             updates::update_check,
             updates::update_install

@@ -1,5 +1,6 @@
 mod codec;
 mod ecsrp5;
+pub mod lan_setup;
 pub mod mactelnet;
 pub mod mndp;
 pub mod precheck;
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
     time::{Duration, Instant},
 };
 use zeroize::ZeroizeOnDrop;
@@ -201,6 +202,11 @@ fn connect(host: &str, port: u16) -> Result<TcpStream> {
 }
 
 fn open(connection: &Connection) -> Result<TimedStream> {
+    open_with(connection, false)
+}
+
+/// `pinned`: chỉ tin đúng CA đã đưa vào, bỏ mọi CA có sẵn của hệ điều hành.
+fn open_with(connection: &Connection, pinned: bool) -> Result<TimedStream> {
     let host = normalized_host(&connection.host)
         .ok_or("Nhập IP hoặc tên DNS của router. Điền cổng ở ô riêng.")?;
     if connection.port == 0
@@ -228,6 +234,7 @@ fn open(connection: &Connection) -> Result<TimedStream> {
                 .map_err(|_| "Chứng chỉ CA PEM không hợp lệ.")?;
             builder.add_root_certificate(certificate);
         }
+        builder.disable_built_in_roots(pinned);
         let connector = builder.build().map_err(|_| "Không khởi tạo được TLS.")?;
         let tls = connector.connect(&tls_name, socket).map_err(|_| {
             "API-SSL không bắt tay được. Kiểm tra chứng chỉ đã gán cho api-ssl, tên DNS trên chứng chỉ và CA."
@@ -254,7 +261,7 @@ impl TimedStream {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Debug)]
 pub struct RouterInfo {
     identity: String,
     version: String,
@@ -262,8 +269,44 @@ pub struct RouterInfo {
     uptime: String,
 }
 
+/// Điều kiện qua Bước 1: đăng nhập `api-ssl` tới IP gateway, xác minh chứng chỉ đầy đủ
+/// (tên là IP gateway) và chỉ tin CA vừa đọc từ chính router đó.
+pub fn verify_api_ssl(
+    gateway: Ipv4Addr,
+    username: &str,
+    password: &str,
+    ca_pem: &str,
+) -> Result<RouterInfo> {
+    verify_pinned(gateway, 8729, username, password, ca_pem)
+}
+
+fn verify_pinned(
+    gateway: Ipv4Addr,
+    port: u16,
+    username: &str,
+    password: &str,
+    ca_pem: &str,
+) -> Result<RouterInfo> {
+    if ca_pem.trim().is_empty() {
+        return Err("Thiếu chứng chỉ CA của router.".into());
+    }
+    let connection = Connection {
+        host: gateway.to_string(),
+        port,
+        username: username.to_owned(),
+        password: password.to_owned(),
+        tls: true,
+        tls_name: String::new(),
+        ca_pem: ca_pem.to_owned(),
+    };
+    read_info(open_with(&connection, true)?)
+}
+
 pub fn inspect(connection: &Connection) -> Result<RouterInfo> {
-    let mut router = open(connection)?;
+    read_info(open(connection)?)
+}
+
+fn read_info(mut router: TimedStream) -> Result<RouterInfo> {
     let identity = router.request(&["/system/identity/print", "=.proplist=name"])?;
     let resource = router.request(&[
         "/system/resource/print",
@@ -576,6 +619,54 @@ mod tests {
         connection.tls_name.clear();
         assert_eq!(save_backup(&connection, &backup).unwrap(), "lab.backup");
         worker.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "run through tests/api_tls.sh with a disposable CA"]
+    fn pinned_api_ssl_trusts_only_the_given_ca() {
+        use native_tls::{Identity, TlsAcceptor};
+        let env = |name: &str| std::env::var(name).unwrap();
+        let ca = std::fs::read_to_string(env("STUDIO_TEST_CA")).unwrap();
+        let other = std::fs::read_to_string(env("STUDIO_TEST_OTHER_CA")).unwrap();
+        let pkcs12 = std::fs::read(env("STUDIO_TEST_PKCS12")).unwrap();
+        let acceptor =
+            TlsAcceptor::new(Identity::from_pkcs12(&pkcs12, "lab-only").unwrap()).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let worker = thread::spawn(move || {
+            let (bad, _) = listener.accept().unwrap();
+            bad.set_read_timeout(Some(TIMEOUT)).unwrap();
+            // Client từ chối chứng chỉ: tùy nền tảng lỗi hiện ở bắt tay hoặc khi đọc.
+            if let Ok(mut stream) = acceptor.accept(bad) {
+                assert!(codec::receive(&mut stream).is_err());
+            }
+            let (good, _) = listener.accept().unwrap();
+            good.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let mut stream = acceptor.accept(good).unwrap();
+            for reply in [
+                vec![],
+                vec!["!re", "=name=LAB"],
+                vec!["!re", "=version=7.21.5", "=board-name=CHR", "=uptime=1h"],
+            ] {
+                codec::receive(&mut stream).unwrap();
+                if !reply.is_empty() {
+                    codec::send(&mut stream, &reply).unwrap();
+                }
+                codec::send(&mut stream, &["!done"]).unwrap();
+            }
+        });
+        let host = Ipv4Addr::LOCALHOST;
+        assert!(verify_pinned(host, port, "lab", "temporary", &other).is_err());
+        let info = verify_pinned(host, port, "lab", "temporary", &ca).unwrap();
+        assert_eq!(info.identity, "LAB");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn pinned_api_ssl_requires_a_ca() {
+        assert!(verify_api_ssl(Ipv4Addr::LOCALHOST, "a", "b", " ")
+            .unwrap_err()
+            .contains("CA"));
     }
 
     #[test]

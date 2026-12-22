@@ -18,7 +18,8 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         errors=[]
         page.on('pageerror',lambda error:errors.append(str(error)))
         page.on('dialog',lambda dialog:dialog.accept())
-        page.add_init_script("""window.__TAURI__ = {core:{invoke:async (cmd,args)=>{
+        page.add_init_script("""window.__lan = {applied:false};
+          window.__TAURI__ = {core:{invoke:async (cmd,args)=>{
           if(cmd==='update_available') return true;
           if(cmd==='discover_routers') return {warnings:[],adapters:[{name:'Ethernet',mac:'02:00:00:00:00:01',ip:'169.254.10.2',wired:true}],
             routers:[{mac:'48:A9:8A:00:00:01',identity:'<b>RB951</b>',board:'RB951Ui-2HnD',version:'7.21.5 (long-term)',platform:'MikroTik',
@@ -26,7 +27,16 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
           if(cmd==='router_probe' && args.selection.mac==='48:A9:8A:00:00:01') return;
           if(cmd==='router_precheck' && args.password==='test-only-discovery-secret')
             return {identity:'OLD',version:'7.21.5',board:'RB951Ui-2HnD',versionOk:true,leftovers:[{label:'Bridge',count:1}],
-              deviceMode:{mode:'home',fetch:false,scheduler:false}};
+              deviceMode:{mode:'home',fetch:false,scheduler:false},ports:['ether1','ether2','ether3']};
+          if(cmd==='lan_status') return window.__lan.applied
+            ? {phase:'done',part:null,gateway:'192.168.10.1/24'} : {phase:'foreign',part:null,gateway:null};
+          if(cmd==='lan_apply' && args.confirmed===true && args.password==='test-only-lan-secret'){ window.__lan.request=args.request; window.__lan.applied=true; return; }
+          if(cmd==='lan_renew') return {outcome:'renewed',address:null};
+          if(cmd==='lan_verify') return {gateway:'192.168.10.1/24',address:'192.168.10.150',dhcp:true,caPem:'-----BEGIN CERTIFICATE-----\\nYWJj\\n-----END CERTIFICATE-----\\n',
+            router:{identity:'MikroTik',version:'7.21.5',board:'RB951Ui-2HnD',uptime:'1m'}};
+          if(cmd==='router_precheck' && args.password==='test-only-lan-secret')
+            return {identity:'MikroTik',version:'7.21.5',board:'RB951Ui-2HnD',versionOk:true,leftovers:[],deviceMode:null,
+              ports:['ether1','ether2','ether3','ether4','ether5']};
           if(cmd==='update_check') return '2.0.0-alpha.5';
           if(cmd==='update_install'){ args.progress.onmessage({downloaded:10,total:10}); return; }
           if(cmd==='router_info' && args.connection.host==='router.sn.mynetname.net' && args.connection.tlsName==='' && args.connection.caPem.includes('BEGIN CERTIFICATE')) return {identity:'LAB-RB5009',version:'7.21.5',board:'CHR',uptime:'1h'};
@@ -43,7 +53,7 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
           throw new Error(cmd);
         },Channel:class {}}};""")
         page.goto(f'http://127.0.0.1:{server.server_port}/')
-        assert page.locator('#sideVer').inner_text()=='2.0.0-alpha.4'
+        assert page.locator('#sideVer').inner_text()=='2.0.0-alpha.5'
         page.locator('#desktopTheme').click()
         assert page.locator('html').get_attribute('data-theme')=='dark'
         page.locator('#studioUpdateClose').click()
@@ -65,6 +75,21 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         assert page.evaluate("document.querySelector('.studio-dialog').scrollWidth<=document.querySelector('.studio-dialog').clientWidth")
         assert page.evaluate("document.documentElement.scrollWidth<=900")
         if args.screenshot: page.screenshot(path=args.screenshot)
+        # Bước 1 trên router trống: gợi ý cổng, xác nhận, chờ IP và xác minh api-ssl.
+        page.locator('#studioFoundPassword').fill('test-only-lan-secret')
+        page.get_by_role('button',name='Kiểm tra router').click()
+        page.locator('#studioLanForm').wait_for(state='visible')
+        checked=page.locator('#studioLanPorts input:checked').evaluate_all('boxes=>boxes.map(box=>box.value)')
+        assert checked==['ether3','ether4','ether5'],checked
+        assert page.locator('#studioLanPorts input[value="ether1"]').is_disabled()
+        page.locator('#studioLanGateway').fill('192.168.10.1/24')
+        page.locator('#studioLanGateway').dispatch_event('change')
+        assert page.locator('#studioLanStart').input_value().startswith('192.168.10.')
+        assert page.evaluate("document.querySelector('.studio-dialog').scrollWidth<=document.querySelector('.studio-dialog').clientWidth")
+        page.get_by_role('button',name='Cài LAN và API-SSL').click()
+        page.locator('#studioLanOpen').wait_for(state='visible',timeout=15000)
+        assert 'Hoàn tất Bước 1' in page.locator('#studioLanStatus').inner_text()
+        assert page.evaluate('window.__lan.request.wanPorts')==['ether1','ether2']
         page.set_viewport_size({'width':1280,'height':850})
         page.locator('.studio-close button').click()
         page.locator('#desktopProjects').click()

@@ -80,3 +80,4 @@
 [data-theme="dark"] :is(.card-head,.summary-title,.summary-row,.badge-lite,.eyebrow,.welcome-kicker){color:var(--muted)}
 /* Cửa sổ desktop tối thiểu 900px: nhiều nút thì xuống dòng thay vì làm tràn trang. */
 @media(min-width:751px){.topbar{height:auto;min-height:68px;gap:12px}.topbar-actions{flex-wrap:wrap;justify-content:flex-end;padding:8px 0;min-width:0}.topbar-crumb{min-width:0}}
+#studioLanForm h3{margin:16px 0 8px}#studioLanForm .port-check{background:var(--soft);border-color:var(--line)}

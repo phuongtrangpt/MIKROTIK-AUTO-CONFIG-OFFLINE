@@ -392,7 +392,8 @@ el('stepContent').addEventListener('keydown',e=>{if(e.key==='Tab')return;});
 el('importJsonTop').addEventListener('click',()=>el('importJsonFile').click());
 if(window.MTDesktop)window.MTDesktop.start({
  projectSnapshot,loadProject,toast,download,copyScript,state:()=>C.copy(s),
- setWireGuard:config=>{s.wireguard=config;}
+ setWireGuard:config=>{s.wireguard=config;},
+ setLan:lan=>{Object.assign(s.lan,lan);renderStep();}
 });
 else el('updateCheckButton').addEventListener('click',checkUpdateAndDownload);
 el('importJsonFile').addEventListener('change',eventChange);

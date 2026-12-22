@@ -9,9 +9,10 @@ use std::{
     io::Write,
     net::Ipv4Addr,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use studio_routeros::{
+    lan_setup::{self, LanRequest, Phase},
     mactelnet::{parse_mac, Result, Session, Target},
     mndp,
     precheck::precheck,
@@ -20,7 +21,7 @@ use zeroize::Zeroizing;
 
 const QUICK: Duration = Duration::from_secs(20);
 const USAGE: &str =
-    "Cách dùng: mactelnet_spike <check|execute-test|bridge-test|device-mode|scan|precheck> \
+    "Cách dùng: mactelnet_spike <check|execute-test|bridge-test|device-mode|scan|precheck|lan-apply|lan-verify> \
 --bind <IPv4> --local-mac <MAC> --router-mac <MAC> [--user admin] [--port etherN] [--set \"...\"]";
 
 struct Options {
@@ -246,6 +247,77 @@ fn report(router: &Router) -> Result<()> {
     Ok(())
 }
 
+/// Địa chỉ cố định của kịch bản Bước 1 trong phòng thử CHR.
+const LAN_GATEWAY: &str = "192.168.77.1/24";
+
+/// Bước 1 như ứng dụng làm: `--port` là cổng LAN, ether1 là WAN. Cổng đang cắm đọc từ MNDP.
+fn lan_apply(router: &Router) -> Result<()> {
+    let port = router
+        .options
+        .port
+        .clone()
+        .ok_or("lan-apply cần --port (cổng LAN đưa vào bridge-LAN).")?;
+    let target = router.options.target;
+    let scan = mndp::scan(
+        &[mndp::Adapter {
+            bind: target.bind,
+            mac: target.local_mac,
+        }],
+        Duration::from_secs(4),
+    );
+    let connected = scan
+        .found
+        .iter()
+        .find(|found| found.neighbor.mac == mndp::format_mac(&target.router_mac))
+        .and_then(|found| found.neighbor.port.rsplit('/').next())
+        .ok_or("MNDP không cho biết cổng đang cắm.")?;
+    let request = LanRequest {
+        gateway: LAN_GATEWAY.into(),
+        pool_start: "192.168.77.100".into(),
+        pool_end: "192.168.77.200".into(),
+        lease: "1d".into(),
+        ports: vec![port],
+        wan_ports: vec!["ether1".into()],
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "Đồng hồ máy tính sai.")?
+        .as_secs();
+    lan_setup::apply(
+        &mut router.login()?,
+        &request,
+        connected,
+        &[],
+        target.router_mac,
+        now,
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        thread::sleep(Duration::from_secs(3));
+        let status = lan_setup::status(&mut router.reconnect(Duration::from_secs(60))?)?;
+        println!("phase={:?} part={:?}", status.phase, status.part);
+        match status.phase {
+            Phase::Done => return Ok(()),
+            Phase::Failed | Phase::Foreign => return Err("KHÔNG ĐẠT: Bước 1 bị lỗi.".into()),
+            _ if Instant::now() > deadline => return Err("KHÔNG ĐẠT: Bước 1 quá hạn.".into()),
+            _ => {}
+        }
+    }
+}
+
+/// Đọc CA qua MAC-Telnet rồi đăng nhập api-ssl, chỉ tin CA đó. Máy chạy phải có IP trong
+/// subnet LAN mới.
+fn lan_verify(router: &Router) -> Result<()> {
+    let mut session = router.login()?;
+    let status = lan_setup::status(&mut session)?;
+    let (gateway, _) = lan_setup::gateway_of(&status).ok_or("Router chưa có IP gateway.")?;
+    let ca = lan_setup::read_ca(&mut session)?;
+    let info =
+        studio_routeros::verify_api_ssl(gateway, &router.options.user, &router.password, &ca)?;
+    println!("api-ssl đạt: {info:?}");
+    Ok(())
+}
+
 /// Gửi yêu cầu đổi device-mode rồi giữ phiên trong lúc người dùng xác nhận vật lý.
 fn device_mode(router: &Router) -> Result<()> {
     let mut session = router.login()?;
@@ -284,6 +356,8 @@ fn run() -> Result<()> {
         "bridge-test" => bridge_test(&router),
         "device-mode" => device_mode(&router),
         "precheck" => report(&router),
+        "lan-apply" => lan_apply(&router),
+        "lan-verify" => lan_verify(&router),
         _ => Err(USAGE.into()),
     }
 }

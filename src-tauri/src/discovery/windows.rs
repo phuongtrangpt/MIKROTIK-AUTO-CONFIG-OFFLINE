@@ -1,5 +1,8 @@
 //! Liệt kê card mạng vật lý đang kết nối và thực hiện các lệnh dò tìm.
 
+mod lan;
+pub use lan::{lan_apply, lan_renew, lan_status, lan_verify};
+
 use super::{AdapterInfo, Discovery, Router, Selection};
 use std::{net::Ipv4Addr, ptr, sync::Mutex, time::Duration};
 use studio_routeros::{
@@ -13,7 +16,7 @@ use windows_sys::Win32::{
         IpHelper::{
             GetAdaptersAddresses, GetIfEntry2, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
             GAA_FLAG_SKIP_MULTICAST, IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211,
-            IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2,
+            IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_DHCP_ENABLED, MIB_IF_ROW2,
         },
         Ndis::IfOperStatusUp,
     },
@@ -32,6 +35,12 @@ struct Nic {
     mac: [u8; 6],
     ip: Option<Ipv4Addr>,
     wired: bool,
+    /// Mọi IPv4 đang dùng trên card, kèm độ dài mặt nạ.
+    addresses: Vec<(Ipv4Addr, u8)>,
+    /// `false` khi card được đặt IP tĩnh.
+    dhcp: bool,
+    /// Card vật lý, có dây hoặc Wi-Fi: chỉ những card này được dùng để dò router.
+    usable: bool,
 }
 
 /// `HardwareInterface` phân biệt card thật với card ảo (Hyper-V, VPN, VirtualBox…).
@@ -57,7 +66,8 @@ fn wide_string(text: *const u16) -> String {
     }
 }
 
-fn preferred_ipv4(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<Ipv4Addr> {
+fn preferred_ipv4(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Vec<(Ipv4Addr, u8)> {
+    let mut list = Vec::new();
     let mut next = adapter.FirstUnicastAddress;
     // SAFETY: danh sách liên kết nằm trong bộ đệm của GetAdaptersAddresses.
     while let Some(entry) = unsafe { next.as_ref() } {
@@ -70,13 +80,21 @@ fn preferred_ipv4(adapter: &IP_ADAPTER_ADDRESSES_LH) -> Option<Ipv4Addr> {
         if address.sin_family == AF_INET {
             // SAFETY: mọi biến thể của union đều là 4 byte địa chỉ.
             let raw = unsafe { address.sin_addr.S_un.S_addr };
-            return Some(Ipv4Addr::from(raw.to_ne_bytes()));
+            list.push((Ipv4Addr::from(raw.to_ne_bytes()), entry.OnLinkPrefixLength));
         }
     }
-    None
+    list
 }
 
+/// Card vật lý đang kết nối, dùng để dò và quản trị router.
 fn adapters() -> Result<Vec<Nic>, String> {
+    let mut list = all_adapters()?;
+    list.retain(|nic| nic.usable);
+    Ok(list)
+}
+
+/// Mọi card đang hoạt động, kể cả card ảo (VPN, Hyper-V) để phát hiện trùng subnet.
+fn all_adapters() -> Result<Vec<Nic>, String> {
     let failed = || "Không đọc được danh sách card mạng của Windows.".to_string();
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut size = 32 * 1024;
@@ -99,20 +117,25 @@ fn adapters() -> Result<Vec<Nic>, String> {
         while let Some(adapter) = unsafe { next.as_ref() } {
             next = adapter.Next;
             let wired = adapter.IfType == IF_TYPE_ETHERNET_CSMACD;
-            if !(wired || adapter.IfType == IF_TYPE_IEEE80211)
-                || adapter.OperStatus != IfOperStatusUp
-                || adapter.PhysicalAddressLength != 6
-                || !is_hardware(adapter)
-            {
+            if adapter.OperStatus != IfOperStatusUp {
                 continue;
             }
+            let usable = (wired || adapter.IfType == IF_TYPE_IEEE80211)
+                && adapter.PhysicalAddressLength == 6
+                && is_hardware(adapter);
             let mut mac = [0; 6];
             mac.copy_from_slice(&adapter.PhysicalAddress[..6]);
+            let addresses = preferred_ipv4(adapter);
+            // SAFETY: `Flags` và các bit-field cùng là một u32 trong union.
+            let flags = unsafe { adapter.Anonymous2.Flags };
             list.push(Nic {
                 name: wide_string(adapter.FriendlyName),
                 mac,
-                ip: preferred_ipv4(adapter),
+                ip: addresses.first().map(|(address, _)| *address),
                 wired,
+                addresses,
+                dhcp: flags & IP_ADAPTER_DHCP_ENABLED != 0,
+                usable,
             });
         }
         return Ok(list);

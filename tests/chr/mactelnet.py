@@ -1,4 +1,4 @@
-"""Thử MAC-Telnet EC-SRP5, :execute và device-mode trên RouterOS CHR.
+"""Thử MAC-Telnet EC-SRP5, :execute, device-mode và Bước 1 trên RouterOS CHR.
 
 ether2 của CHR nối với card TAP trên máy chạy test và không có địa chỉ IP,
 giống router mới reset đang cắm cáp vào máy tính. Cần chuẩn bị TAP trước
@@ -74,6 +74,38 @@ def power_cycle_for_device_mode(console, tool, setting, disk, qemu, tap):
     return console
 
 
+def lan_step(console, tool, tap):
+    """Bước 1 của ứng dụng: LAN, DHCP, chứng chỉ và api-ssl, chạy khi router ở mode=home."""
+    tool.run('lan-apply', '--port', 'ether1', fails=True)
+    console.check('[:len [/interface bridge find]] = 0')
+    tool.run('lan-apply', '--port', 'ether2')
+    console.check('[:len [/interface bridge port find where bridge=bridge-LAN and interface=ether2]] = 1')
+    console.check('[:len [/interface bridge port find where interface=ether1]] = 0')
+    console.check('[:len [/ip address find where interface=bridge-LAN and address="192.168.77.1/24"]] = 1')
+    console.check('[:len [/ip dhcp-server find where name=dhcp-LAN and interface=bridge-LAN]] = 1')
+    console.check('[/ip service get api-ssl certificate] = "studio-lan-server"')
+    console.check('[:len [/system scheduler find]] = 0')
+    # Chạy lần hai phải bị từ chối vì router không còn trống.
+    tool.run('lan-apply', '--port', 'ether2', fails=True)
+    # CHR không cấp DHCP cho TAP của máy chạy test: đặt tay một địa chỉ trong subnet mới.
+    subprocess.run(['sudo', '-n', 'ip', 'address', 'add', '192.168.77.50/24', 'dev', tap], check=True)
+    try:
+        tool.run('lan-verify')
+        tool.run('lan-verify', password='sai-mat-khau', fails=True)
+    finally:
+        subprocess.run(['sudo', '-n', 'ip', 'address', 'del', '192.168.77.50/24', 'dev', tap], check=True)
+    # Trả router về trống cho các bước thử sau.
+    console.command('/ip service set api-ssl certificate=none address=""')
+    console.command('/interface bridge port remove [find where bridge=bridge-LAN]')
+    console.command('/ip dhcp-server remove [find where name=dhcp-LAN]')
+    console.command('/ip dhcp-server network remove [find]')
+    console.command('/ip pool remove [find where name=pool-LAN]')
+    console.command('/ip address remove [find where interface=bridge-LAN]')
+    console.command('/interface bridge remove [find where name=bridge-LAN]')
+    console.command('/certificate remove [find]')
+    print('PASS Bước 1: LAN, DHCP, chứng chỉ, api-ssl xác minh bằng CA của router', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('image', type=Path)
@@ -131,6 +163,8 @@ def main():
             tool.run('execute-test')
             tool.run('bridge-test', '--port', 'ether2')
             print('PASS :execute vẫn chạy khi scheduler bị device-mode tắt', flush=True)
+
+            lan_step(console, tool, args.tap)
 
             console = power_cycle_for_device_mode(console, tool, 'fetch=yes scheduler=yes',
                                                   disk, args.qemu, args.tap)

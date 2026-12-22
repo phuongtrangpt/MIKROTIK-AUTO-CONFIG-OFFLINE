@@ -144,10 +144,30 @@ CI `chr` đang đỏ từ commit `6a559e8`.
 
 Thử tại nhà với RB951: cắm `ether3` (dự án mặc định dùng `ether1`, `ether2` làm WAN), mở app, bấm **Tìm router**, đóng WinBox trước khi bấm **Kiểm tra router** (WinBox có thể giữ cổng 20561). Công cụ dòng lệnh `tests/router/spike.ps1` vẫn dùng được.
 
+### Giai đoạn 3: Bước 1 (LAN, DHCP, api-ssl)
+
+Trạng thái: test mock/unit đạt trên máy phát triển; **chưa chạy trên CHR và router thật**. Phiên bản desktop `2.0.0-alpha.5`.
+
+- **Nguồn sự thật duy nhất:** `routeros/src/lan_setup.rs` (kiểm tra đầu vào, script, máy trạng thái). Không đặt trong `core.js` vì backend phải tự kiểm tra lại trước khi đổi router; giao diện chỉ gửi giá trị, không gửi script. `core.js` vẫn sinh script tổng cho bản web và không đổi phần LAN.
+- `lan-setup.js` (chỉ logic màn hình), lệnh `lan_apply`, `lan_status`, `lan_renew`, `lan_verify` (`src/discovery.rs`, `src/discovery/windows/lan.rs`).
+- Điều kiện đẩy lệnh (backend tự kiểm): đã xác nhận, card có dây, RouterOS từ 7.17, precheck sạch, cổng đang cắm (đọc từ MNDP) thuộc danh sách LAN, không cổng WAN nào vào bridge, dải LAN không trùng card khác.
+- Script được nạp vào biến toàn cục bằng các dòng ngắn, đối chiếu độ dài và `:parse` trước khi `:execute`. Cổng vào bridge sau cùng, cổng đang cắm đi cuối; bridge lấy `admin-mac` bằng MAC cổng đang cắm để vào lại được.
+- Đặt giờ router theo máy tính (đổi sang giờ Việt Nam) trước khi ký chứng chỉ ECDSA P-256. `api-ssl` chỉ nhận subnet LAN. Không thêm firewall, không đổi WinBox 8291.
+- Tiến trình đánh dấu bằng `comment` của `bridge-LAN` (`studio-lan:running|done|error`); mở lại app thì đọc trạng thái này.
+- Qua bước khi máy tính có IP trong subnet mới và đăng nhập `api-ssl` chỉ tin CA đọc từ router.
+
+- Cổng mặc định: `ether1`, `ether2` là WAN, từ `ether3` trở đi là LAN. Cổng WAN gửi lên phải có thật trên router.
+
+**Không cắm dây WAN sau Bước 1:** router chưa có firewall; chỉ nối Internet sau khi đã cấu hình WAN, NAT và Firewall.
+
+Chưa kiểm chứng trên CHR/router thật: cách xử lý mục `api-ssl` dynamic trùng tên trong `/ip service` (thử `set` từng mục và đọc lại từng mục, không dùng thuộc tính `dynamic`).
+
+Còn lại cho Giai đoạn 5: script tổng của `core.js` vẫn tạo `bridge-LAN`, DHCP và các dịch vụ từ đầu, nên **không chạy được trên router đã qua Bước 1**; cần tách phần WAN, NAT, Firewall để nạp tiếp.
+
 ## Thiết bị thử nghiệm
 
 - Router chính: RB5009. Dòng phổ thông: hEX E50UG, RB951. Tất cả chạy RouterOS v7 (Bước 1 yêu cầu từ 7.17).
-- RB951 chưa có trong danh sách model của `core.js`; thêm ở Giai đoạn 3.
+- RB951 (`RB951Ui-2HnD`, `RB951Ui-2nD`) đã có trong danh sách model của `core.js`.
 
 ## Còn chờ
 

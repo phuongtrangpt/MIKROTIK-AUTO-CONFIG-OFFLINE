@@ -1,6 +1,6 @@
 //! Kiểm tra router trước khi cài đặt lần đầu. Chỉ đọc, không đổi cấu hình.
 
-use crate::mactelnet::{Result, Session};
+use crate::mactelnet::{Console, Result};
 use serde::Serialize;
 use std::time::Duration;
 
@@ -38,6 +38,8 @@ pub struct Precheck {
     pub leftovers: Vec<Leftover>,
     /// `None` khi phiên bản router không đọc được device-mode.
     pub device_mode: Option<DeviceMode>,
+    /// Tên các cổng ethernet, để chọn cổng LAN.
+    pub ports: Vec<String>,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -65,8 +67,21 @@ pub fn version_supported(version: &str) -> bool {
 
 /// Chạy `:put` và lấy dòng bắt đầu bằng `S1|`; thẻ được ghép từ hai nửa để
 /// dòng router dội lại lệnh không khớp nhầm.
-fn tagged(session: &mut Session, expression: &str) -> Result<Option<String>> {
-    let output = session.command(&format!(":put (\"S\" . \"1|\" . {expression})"), TIMEOUT)?;
+pub(crate) fn tagged<C: Console>(session: &mut C, expression: &str) -> Result<Option<String>> {
+    tagged_with(session, "", expression)
+}
+
+/// Như `tagged`, kèm khai báo đứng đầu cùng dòng (ví dụ `:global x; `) vì mỗi dòng
+/// terminal là một phạm vi biến riêng.
+pub(crate) fn tagged_with<C: Console>(
+    session: &mut C,
+    declarations: &str,
+    expression: &str,
+) -> Result<Option<String>> {
+    let output = session.command(
+        &format!("{declarations}:put (\"S\" . \"1|\" . {expression})"),
+        TIMEOUT,
+    )?;
     Ok(output
         .lines()
         .find_map(|line| line.trim().strip_prefix("S1|"))
@@ -99,7 +114,17 @@ fn parse_device_mode(line: &str) -> Option<DeviceMode> {
     })
 }
 
-pub fn precheck(session: &mut Session) -> Result<Precheck> {
+/// Mỗi cổng in một dòng `P1|tên`; thẻ được ghép từ hai nửa như `tagged`.
+fn parse_ports(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("P1|"))
+        .map(str::to_string)
+        .take(64)
+        .collect()
+}
+
+pub fn precheck<C: Console>(session: &mut C) -> Result<Precheck> {
     let unreadable = || "Router trả lời không đúng dạng khi kiểm tra.".to_string();
     let info = tagged(
         session,
@@ -127,7 +152,13 @@ pub fn precheck(session: &mut Session) -> Result<Precheck> {
     )?
     .and_then(|line| parse_device_mode(&line));
 
+    let ports = parse_ports(&session.command(
+        ":foreach i in=[/interface ethernet find] do={ :put (\"P\" . \"1|\" . [/interface ethernet get $i name]) }",
+        TIMEOUT,
+    )?);
+
     Ok(Precheck {
+        ports,
         version_ok: version_supported(&version),
         identity,
         version,

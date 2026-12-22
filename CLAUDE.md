@@ -122,3 +122,14 @@ Adding or renaming a frontend file means updating each list that applies:
 Web version: `VERSION` in `core.js` (the release workflow greps for that exact line) and `#sideVer` in `index.html`.
 
 Desktop version: `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` (refresh `Cargo.lock`; CI uses `--locked`). Pushing a tag `studio-v2-preview-v<version>` publishes a signed prerelease, only for a commit on `develop/v2-tauri` whose "V2 desktop CI" run passed.
+
+## Điều phối multi-agent khi triển khai giai đoạn mới
+
+Khi triển khai một giai đoạn mới trong `PLAN-V2.md`, agent chính (Sếp tổng) bắt buộc làm theo vòng khép kín:
+
+1. Giao `mikrotik-coder` viết mã và test.
+2. Giao `mikrotik-tester` chạy toàn bộ test Node và Rust, rồi review chéo.
+3. Còn test đỏ hoặc lỗi nghiêm trọng thì trả lại `mikrotik-coder` sửa; tối đa 3 vòng tự sửa.
+4. Chỉ báo cáo hoàn thành khi test xanh 100%. Sau 3 vòng vẫn chưa xanh thì dừng và báo rõ lỗi còn lại.
+
+Định nghĩa agent nằm ở `.claude/agents/`. Vòng này không thay thế kiểm chứng CHR và không cho phép tự áp dụng lên router thật.
