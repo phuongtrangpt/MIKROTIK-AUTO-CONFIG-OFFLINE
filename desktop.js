@@ -92,7 +92,7 @@ window.MTDesktop = {
               <button class="btn btn-primary" id="studioLanRetry" type="button" hidden>Thử lại</button>
               <button class="btn btn-outline" id="studioLanCancel" type="button" hidden>Hủy chờ</button>
               <button class="btn btn-outline" id="studioLanOpen" type="button" hidden>Mở quản trị qua API-SSL</button>
-              <button class="btn btn-primary" id="studioLanContinue" type="button" hidden>Tiếp tục cài đặt (Bước 2–4)</button>
+              <button class="btn btn-primary" id="studioLanContinue" type="button" hidden>Tiếp tục nạp lên router (Bước 2–5)</button>
             </div>
             <div id="studioLanRecover" hidden>
               <p class="hint">Để làm lại từ đầu, chạy lệnh sau trong Terminal của WinBox (kết nối theo địa chỉ MAC). Lệnh xóa toàn bộ cấu hình và khởi động lại router.</p>
@@ -102,9 +102,11 @@ window.MTDesktop = {
         </div>
       </section>
       <section id="studioSetup" hidden>
-        <h2>Cài đặt tiếp qua API-SSL</h2>
+        <h2>Nạp cấu hình lên router</h2>
         <p id="studioSetupStatus" role="status"></p>
+        <p class="callout" id="studioSetupNext" hidden></p>
         <ul id="studioSetupState"></ul>
+        <details id="studioSetupDetails" hidden><summary>Phần cứng và lưu ý</summary><ul id="studioSetupHardware"></ul></details>
         <div class="btn-row">
           <button class="btn btn-outline btn-small" id="studioSetupRefresh" type="button">Đọc lại trạng thái</button>
           <button class="btn btn-outline btn-small" id="studioSetupCleanup" type="button">Xóa tệp tạm trên router</button>
@@ -123,6 +125,7 @@ window.MTDesktop = {
         <h3>Bước 4: VLAN, PPPoE Server, QoS</h3>
         <p class="hint">Theo cấu hình của dự án đang mở. vlan-filtering bật sau cùng; cổng đang cắm máy tính phải giữ LAN untagged.</p>
         <button class="btn btn-primary" id="studioStep4" type="button" disabled>Cài VLAN, PPPoE, QoS</button>
+        <p class="callout" id="studioStep4Empty" hidden>Không cần làm bước này: dự án chưa bật VLAN, PPPoE Server hay QoS. Muốn dùng thì đóng hộp thoại, bật ở mục 04, 05 hoặc 07 bên trái rồi mở lại.</p>
         <h3>Bước 5a: WireGuard quản trị từ xa (tùy chọn)</h3>
         <p class="hint">Khóa được tạo trên máy này và mã hóa bằng Windows. API-SSL vẫn vào được từ LAN, chỉ thêm IP của máy này trong VPN. Để trống endpoint thì dùng tên DNS MikroTik Cloud. Thử kết nối từ một mạng khác.</p>
         <div class="studio-grid">
@@ -144,7 +147,7 @@ window.MTDesktop = {
           <div class="field"><label for="studioNwModel">Dòng thiết bị</label><select id="studioNwModel"></select></div>
           <div class="field"><label for="studioNwMode">Loại dự án</label><select id="studioNwMode"><option value="infrastructure">Hạ tầng</option><option value="pppoe">PPPoE</option></select></div>
         </div>
-        <div class="field" id="studioNwCaField" hidden><label for="studioNwCa">CA của máy chủ NetWatch (PEM), bắt buộc với RouterOS dưới 7.19</label><textarea id="studioNwCa" rows="3" maxlength="32768" spellcheck="false"></textarea></div>
+        <div class="field" id="studioNwCaField" hidden><label for="studioNwCa">CA của máy chủ NetWatch (PEM), tùy chọn cho RouterOS dưới 7.19. Để trống thì ứng dụng tự dùng CA gốc Let\'s Encrypt (ISRG)</label><textarea id="studioNwCa" rows="3" maxlength="32768" spellcheck="false"></textarea></div>
         <div class="btn-row">
           <button class="btn btn-outline" id="studioNwList" type="button" disabled>Tải danh sách dự án</button>
           <button class="btn btn-primary" id="studioNwInstall" type="button" disabled>Cài NetWatch</button>
@@ -945,15 +948,29 @@ window.MTDesktop = {
     let setupRouter;
     let setupRun = 0;
     let setupBusy = false;
-    const setupStatus = text => { byId('studioSetupStatus').textContent = text; };
+    // Dòng trạng thái nằm đầu hộp thoại: cuộn tới để người bấm nút ở dưới vẫn thấy.
+    const setupStatus = text => {
+      const status = byId('studioSetupStatus');
+      status.textContent = text;
+      if (text) status.scrollIntoView?.({block: 'nearest'});
+    };
     const SETUP_BUTTONS = {studioDeviceMode: 'deviceMode', studioStep3: 'step3', studioVerifyWan: 'verify', studioStep4: 'step4', studioSetupVpn: 'wireguard', studioNwList: 'netwatch', studioNwInstall: 'netwatch'};
     let nwProjects = [];
     let vpnRecordId;
     function renderSetup() {
       const allowed = setupRouter ? setup.actions(setupRouter) : {};
       for (const [id, name] of Object.entries(SETUP_BUTTONS)) byId(id).disabled = setupBusy || !setupAuth || !allowed[name];
+      const project = state();
+      const nothing = !project.vlans?.length && !project.ppp?.enabled && !project.qos?.enabled;
+      byId('studioStep4Empty').hidden = !(setupRouter && nothing);
+      if (nothing) byId('studioStep4').disabled = true;
       for (const id of ['studioSetupRefresh', 'studioSetupCleanup']) byId(id).disabled = setupBusy || !setupAuth;
-      byId('studioSetupState').replaceChildren(...(setupRouter ? [...setup.describe(setupRouter), ...lanSetup.describeHardware(setupRouter.hardware)].map(text => line(text)) : []));
+      byId('studioSetupState').replaceChildren(...(setupRouter ? setup.describe(setupRouter).map(text => line(text)) : []));
+      const hardware = setupRouter ? lanSetup.describeHardware(setupRouter.hardware) : [];
+      byId('studioSetupHardware').replaceChildren(...hardware.map(text => line(text)));
+      byId('studioSetupDetails').hidden = !hardware.length;
+      byId('studioSetupNext').textContent = setupRouter ? '👉 Việc tiếp theo: ' + setup.nextAction(setupRouter) : '';
+      byId('studioSetupNext').hidden = !setupRouter;
       byId('studioNwCaField').hidden = !(setupRouter && setup.needsCa(setupRouter.version));
     }
     const option = (value, text) => {

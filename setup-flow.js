@@ -59,14 +59,28 @@
     return 'không đọc được dấu trạng thái';
   }
 
+  // Một câu duy nhất nói người dùng cần bấm gì tiếp.
+  function nextAction(router) {
+    if (!router.step1Done) return 'Làm Bước 1 (LAN, DHCP, API-SSL) ở màn "Tìm router".';
+    const can = actions(router);
+    if (can.deviceMode) return 'Bấm "Bật fetch và scheduler" (Bước 2).';
+    if (can.step3) return 'Bấm "Cài WAN và Firewall" (Bước 3).';
+    if (can.verify && router.step3.state !== 'verified') return 'Bấm "Kiểm tra Internet từng WAN".';
+    if (router.step3.state !== 'verified') return 'Chờ router chạy xong rồi bấm "Đọc lại trạng thái".';
+    return 'Phần chính đã xong. Bước 4, WireGuard và NetWatch là tùy chọn.';
+  }
+
+  // Dấu nhìn nhanh đứng đầu dòng trạng thái.
+  const mark = (done, progress) => done ? '✅ ' : progress?.state === 'error' ? '❌ ' : progress?.state === 'running' ? '⏳ ' : '⬜ ';
+
   function describe(router) {
     const mode = router.deviceMode;
     return [
       router.identity + ' · RouterOS ' + router.version + ' · LAN ' + (router.gateway || 'chưa rõ'),
-      'Bước 1: ' + (router.step1Done ? 'đã xong' : 'chưa xong'),
-      'Bước 2: ' + (mode ? 'device-mode ' + mode.mode + ', fetch ' + (mode.fetch ? 'bật' : 'tắt') + ', scheduler ' + (mode.scheduler ? 'bật' : 'tắt') : 'không đọc được device-mode'),
-      'Bước 3: ' + progressText(router.step3),
-      'Bước 4: ' + progressText(router.step4),
+      mark(router.step1Done) + 'Bước 1: ' + (router.step1Done ? 'đã xong' : 'chưa xong'),
+      mark(deviceReady(router)) + 'Bước 2: ' + (mode ? 'device-mode ' + mode.mode + ', fetch ' + (mode.fetch ? 'bật' : 'tắt') + ', scheduler ' + (mode.scheduler ? 'bật' : 'tắt') : 'không đọc được device-mode'),
+      mark(router.step3.state === 'verified', router.step3) + 'Bước 3: ' + progressText(router.step3),
+      mark(complete(router.step4), router.step4) + 'Bước 4: ' + progressText(router.step4),
       ...portWarnings(router)
     ];
   }
@@ -77,7 +91,7 @@
     const name = String(model || '');
     return NETWATCH_MODELS.slice(1, -1).find(item => name.toUpperCase().startsWith(item.toUpperCase())) || 'MikroTik';
   }
-  // RouterOS dưới 7.19 không có sẵn CA công cộng: cần người dùng đưa tệp CA.
+  // RouterOS dưới 7.19 không có sẵn CA công cộng: hiện ô CA riêng (tùy chọn, trống thì backend dùng CA gốc nhúng sẵn).
   function needsCa(version) {
     const match = /^7\.(\d+)/.exec(String(version || ''));
     return Boolean(match) && Number(match[1]) < 19;
@@ -104,7 +118,7 @@
 
   const checkText = checks => checks.map(check => 'WAN ' + check.wan + ': ' + check.message).join(' ');
 
-  const api = {validPort, portWarnings, loadWarnings, NETWATCH_MODELS, netwatchModel, needsCa, netwatchMessage, DEVICE_MODE_MS, projectFor, deviceReady, complete, actions, progressText, describe, checkText};
+  const api = {validPort, portWarnings, loadWarnings, NETWATCH_MODELS, netwatchModel, needsCa, netwatchMessage, DEVICE_MODE_MS, projectFor, deviceReady, complete, actions, progressText, describe, nextAction, checkText};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MTSetup = api;
 })(typeof window !== 'undefined' ? window : globalThis);

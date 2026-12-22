@@ -201,8 +201,22 @@ test('NetWatch: dòng thiết bị, CA cho RouterOS cũ và thông báo kết qu
   assert.match(S.netwatchMessage('waiting'), /chưa ghi nhận/);
 });
 
+test('ô CA của NetWatch là tùy chọn và nói rõ CA mặc định', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'desktop.js'), 'utf8');
+  assert.match(source, /for="studioNwCa">[^<]*tùy chọn[^<]*Để trống[^<]*ISRG/);
+  assert.doesNotMatch(source, /id="studioNwCa"[^>]*required/);
+});
+
 test('mật khẩu NetWatch không được lưu và ô nhập là type=password', () => {
   const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'desktop.js'), 'utf8');
   assert.match(source, /id="studioNwPassword" type="password"/);
   assert.doesNotMatch(source, /localStorage\.setItem\([^)]*(password|account)/i);
+});
+
+test('dòng việc tiếp theo chỉ đúng nút cần bấm', () => {
+  const router = {step1Done: true, deviceMode: {fetch: true, scheduler: true}, step3: {state: 'none'}, step4: {state: 'none'}};
+  assert.match(S.nextAction(router), /Cài WAN và Firewall/);
+  assert.match(S.nextAction({...router, step3: {state: 'verified'}}), /tùy chọn/);
+  assert.match(S.nextAction({...router, deviceMode: {}}), /Bước 2/);
+  assert.match(S.nextAction({...router, step1Done: false}), /Bước 1/);
 });

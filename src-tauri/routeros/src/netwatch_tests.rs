@@ -282,3 +282,53 @@ fn accepts_only_the_known_installer_skeleton() {
     let huge = good.replace("NetWatch: metrics", &"x".repeat(MAX_INSTALLER));
     assert!(check_installer(&huge, &id(), "infrastructure").is_err());
 }
+
+#[test]
+fn reads_only_a_strict_version_string() {
+    for page in [
+        "<small>v1.0.33</small>",
+        "<footer>NetWatch v1.0.33 </footer><i>v1.0.33</i>",
+        // Đoạn HTML thô của trang /login thật (22/12/2026).
+        "<footer>NetWatch v1.0.33 · © 2026 Việt Phương</footer>",
+    ] {
+        assert_eq!(parse_version(page).as_deref(), Some("1.0.33"), "{page}");
+    }
+    for page in [
+        "",
+        "<p>1.0.33</p>",
+        "<p>v1.0</p>",
+        "<p>v1.0.33.4</p>",
+        "<p>v1.0.33-beta</p>",
+        "<p>v1.0.x</p>",
+        "<p>v1.0.99999</p>",
+        "<p>dev1.0.33</p>",
+        "<script src=\"/a.js?v1.0.33\"></script>",
+        "<p>v1.0.33</p><p>v2.0.0</p>",
+    ] {
+        assert_eq!(parse_version(page), None, "{page}");
+    }
+}
+
+#[test]
+fn reads_the_version_without_the_cookie_and_keeps_the_session() {
+    let (dial, requests) = server(vec![
+        login_ok(),
+        reply("200 OK", "", "<small>v1.0.34</small>"),
+        reply("303 See Other", "Location: /\r\n", "<p>v1.0.34</p>"),
+        reply("200 OK", "", r#"{"projects":[]}"#),
+    ]);
+    let mut client = Client::login_with(dial, &account()).unwrap();
+    assert_eq!(client.server_version().as_deref(), Some("1.0.34"));
+    assert_eq!(client.server_version(), None);
+    client.projects().unwrap();
+    let sent: Vec<String> = requests.try_iter().collect();
+    assert!(sent[1].starts_with("GET /login HTTP/1.1\r\n") && !sent[1].contains("Cookie:"));
+    assert!(sent[3].contains("Cookie: netwatch=abc.123\r\n"));
+}
+
+#[test]
+fn explains_a_wrong_ingest_address() {
+    let script = TEMPLATE_INFRASTRUCTURE.replace(ORIGIN, "http://192.168.1.50:8080");
+    let error = check_installer(&script, TEMPLATE_PROJECT, "infrastructure").unwrap_err();
+    assert!(error.contains("ingest_url"), "{error}");
+}

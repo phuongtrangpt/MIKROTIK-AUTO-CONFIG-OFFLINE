@@ -1,4 +1,4 @@
-//! Client HTTPS tối thiểu cho máy chủ NetWatch (bản 1.0.33) và kiểm tra bộ cài nó trả về.
+//! Client HTTPS tối thiểu cho máy chủ NetWatch (bản [`SUPPORTED_VERSION`]) và kiểm tra bộ cài nó trả về.
 //!
 //! Chứng chỉ và tên máy chủ luôn được xác minh bằng kho CA của hệ điều hành. Mật khẩu,
 //! cookie và khóa cài đặt chỉ nằm trong bộ nhớ, không ghi log, không đưa vào thông báo lỗi.
@@ -7,8 +7,8 @@
 //! tài khoản đang đăng nhập. [`check_installer`] chỉ cho qua bộ cài trùng từng byte với khuôn
 //! bản 1.0.33 nhúng trong ứng dụng; chỉ khóa 64 ký tự hex và mã dự án được khác.
 //!
-//! **Giới hạn:** khuôn lấy từ kho netwatch, chưa đối chiếu với máy chủ đang chạy; máy chủ
-//! đổi một ký tự thì ứng dụng từ chối và phải cập nhật khuôn. Bộ thu thập trong khuôn đọc
+//! **Giới hạn:** khuôn lấy từ kho netwatch, chưa đối chiếu với bộ cài thật do máy chủ trả;
+//! máy chủ đổi một ký tự thì ứng dụng từ chối và phải cập nhật khuôn. Bộ thu thập trong khuôn đọc
 //! cấu hình mạng của router, gửi lên máy chủ và ping các địa chỉ máy chủ yêu cầu.
 
 use crate::Result;
@@ -27,6 +27,8 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 pub const HOST: &str = "mang.vietphuong.io.vn";
 const ORIGIN: &str = "https://mang.vietphuong.io.vn";
+/// Bản máy chủ NetWatch mà khuôn bộ cài nhúng trong ứng dụng khớp.
+pub const SUPPORTED_VERSION: &str = "1.0.33";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RESPONSE: usize = 512 * 1024;
 const MAX_HEADER: usize = 16 * 1024;
@@ -61,6 +63,8 @@ pub enum Pair {
 }
 
 pub(crate) trait Service {
+    /// Phiên bản máy chủ đang chạy; `None` khi không đọc được.
+    fn server_version(&mut self) -> Option<String>;
     fn projects(&mut self) -> Result<Vec<Project>>;
     fn create(&mut self, name: &str, model: &str, mode: &str) -> Result<Project>;
     fn configure(&mut self, id: &str, wans: &[String]) -> Result<()>;
@@ -270,6 +274,29 @@ fn exchange(stream: &mut dyn Stream, request: &[u8]) -> Result<Response> {
     }
 }
 
+/// Tìm chuỗi `vX.Y.Z` đứng riêng (sau `>` hoặc khoảng trắng, trước `<` hoặc khoảng trắng)
+/// trong trang đăng nhập. Trả về `X.Y.Z`; không thấy hoặc thấy nhiều bản khác nhau thì `None`.
+fn parse_version(page: &str) -> Option<String> {
+    let number =
+        |part: &str| (1..=4).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit());
+    let mut found: Option<&str> = None;
+    for word in page.split(|c: char| c.is_ascii_whitespace() || c == '<') {
+        // Phần sau `>` cuối cùng là chữ hiển thị của thẻ.
+        let word = word.rsplit('>').next().unwrap_or("");
+        let Some(version) = word.strip_prefix('v') else {
+            continue;
+        };
+        if version.split('.').count() != 3 || !version.split('.').all(number) {
+            continue;
+        }
+        if found.is_some_and(|seen| seen != version) {
+            return None;
+        }
+        found = Some(version);
+    }
+    found.map(str::to_string)
+}
+
 fn percent(value: &str, into: &mut String) {
     use std::fmt::Write as _;
     for byte in value.bytes() {
@@ -415,6 +442,15 @@ impl Client {
 }
 
 impl Service for Client {
+    fn server_version(&mut self) -> Option<String> {
+        // Trang công khai: không gửi cookie, có cookie thì máy chủ có thể chuyển hướng.
+        let cookie = std::mem::take(&mut self.cookie);
+        let response = self.send("GET", "/login", None);
+        self.cookie = cookie;
+        let response = response.ok().filter(|response| response.status == 200)?;
+        parse_version(&String::from_utf8_lossy(&response.body))
+    }
+
     fn projects(&mut self) -> Result<Vec<Project>> {
         let value = Self::json(&self.api("GET", "/api/projects", None)?)?;
         let list = value
@@ -480,7 +516,7 @@ pub fn projects(account: &Account) -> Result<Vec<Project>> {
     Client::login(account)?.projects()
 }
 
-/// Khuôn do `lib/routeros.ts` của kho netwatch (bản 1.0.33) sinh ra, với khóa và mã dự án giả.
+/// Khuôn do `lib/routeros.ts` của kho netwatch (bản [`SUPPORTED_VERSION`]) sinh ra, với khóa và mã dự án giả.
 const TEMPLATE_INFRASTRUCTURE: &str = include_str!("netwatch_installer_infrastructure.rsc");
 const TEMPLATE_PPPOE: &str = include_str!("netwatch_installer_pppoe.rsc");
 /// Mã dự án giả trong khuôn.
@@ -489,11 +525,18 @@ const TEMPLATE_PROJECT: &str = "net-00000000000000000000000000000000";
 /// Kiểm bộ cài máy chủ trả về trước khi đưa lên router. Xem mô hình tin cậy ở đầu tệp.
 pub fn check_installer(script: &str, project_id: &str, mode: &str) -> Result<()> {
     let refused = || {
-        "Bộ cài NetWatch không đúng khuôn bản 1.0.33 mà ứng dụng chấp nhận. Chưa đưa lên router."
-            .to_string()
+        format!(
+            "Bộ cài NetWatch không đúng khuôn bản {SUPPORTED_VERSION} mà ứng dụng chấp nhận. Chưa đưa lên router."
+        )
     };
     if !valid_project_id(project_id) || script.len() > MAX_INSTALLER {
         return Err(refused());
+    }
+    // Add-on tự host ghi địa chỉ nhận dữ liệu theo tuỳ chọn ingest_url: báo đúng nguyên nhân.
+    if !script.contains(&format!("{ORIGIN}/api/ingest")) {
+        return Err(format!(
+            "Bộ cài NetWatch gửi dữ liệu tới địa chỉ khác {ORIGIN}. Đặt tuỳ chọn ingest_url của add-on NetWatch trên Home Assistant thành {ORIGIN}, khởi động lại add-on rồi thử lại. Chưa đưa lên router."
+        ));
     }
     let token = script
         .split_once("Authorization: Bearer ")

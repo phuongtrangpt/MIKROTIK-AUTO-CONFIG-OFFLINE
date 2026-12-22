@@ -9,7 +9,7 @@ use super::{
     vpn::require_internet, write_marker, Api, Auth, Progress, MAX_FILE, PART_WAIT, POLL,
 };
 use crate::{
-    netwatch::{self, check_installer, Account, Pair, Service},
+    netwatch::{self, check_installer, Account, Pair, Service, SUPPORTED_VERSION},
     Result,
 };
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 const FILE: &str = "studio-setup-netwatch.rsc";
 const CA_FILE: &str = "studio-setup-netwatch-ca.crt";
+/// CA gốc công khai của Let's Encrypt (ISRG Root X1 và X2).
+const DEFAULT_CA: &str = include_str!("netwatch_roots.pem");
 /// Dấu tiến trình riêng, không trùng Bước 3 và 4.
 const STEP: u8 = 5;
 const SEEN_WAIT: Duration = Duration::from_secs(90);
@@ -31,7 +33,7 @@ pub struct NetwatchRequest {
     mode: String,
     /// Người dùng đã đồng ý thay khóa cũ.
     replace: bool,
-    /// CA để router xác minh máy chủ khi RouterOS dưới 7.19.
+    /// CA riêng để router xác minh máy chủ khi RouterOS dưới 7.19; trống thì dùng [`DEFAULT_CA`].
     ca_pem: String,
 }
 
@@ -58,36 +60,45 @@ fn version(text: &str) -> Option<(u32, u32)> {
     Some((major, digits.parse().ok()?))
 }
 
-fn check_ca(release: (u32, u32), ca_pem: &str) -> Result<()> {
-    let pem = ca_pem.trim();
-    if release < (7, 19)
-        && (pem.is_empty()
-            || pem.len() > 32768
-            || pem.contains("PRIVATE KEY")
-            || native_tls::Certificate::from_pem(pem.as_bytes()).is_err())
+/// CA cần nạp lên router: `None` khi RouterOS đã có sẵn CA công cộng (từ 7.19).
+fn router_ca(release: (u32, u32), ca_pem: &str) -> Result<Option<String>> {
+    if release >= (7, 19) {
+        return Ok(None);
+    }
+    // Git trên Windows có thể đổi xuống dòng của gói nhúng thành CRLF.
+    let custom = ca_pem.trim();
+    if custom.is_empty() {
+        return Ok(Some(DEFAULT_CA.replace("\r\n", "\n").trim().to_string()));
+    }
+    if custom.len() > 32768
+        || custom.contains("PRIVATE KEY")
+        || native_tls::Certificate::from_pem(custom.as_bytes()).is_err()
     {
         return Err(
-            "RouterOS dưới 7.19 không có sẵn CA công cộng: chọn tệp CA (PEM) của máy chủ NetWatch."
+            "Tệp CA (PEM) của máy chủ NetWatch không hợp lệ. Để trống ô CA để dùng CA gốc có sẵn."
                 .into(),
         );
     }
-    Ok(())
+    Ok(Some(custom.replace("\r\n", "\n")))
 }
 
 /// Cho router tin chứng chỉ HTTPS của máy chủ (bộ cài dùng `check-certificate=yes`).
-fn trust(api: &mut impl Api, release: (u32, u32), ca_pem: &str) -> Result<()> {
-    if release >= (7, 19) {
+fn trust(api: &mut impl Api, ca: Option<&str>) -> Result<()> {
+    let Some(ca) = ca else {
         api.call(&[
             "/certificate/settings/set",
             "=builtin-trust-anchors=trusted",
         ])?;
         return Ok(());
-    }
-    upload(api, CA_FILE, ca_pem.trim())?;
-    let file = format!("=file-name={CA_FILE}");
-    let imported = api.call(&["/certificate/import", &file, "=passphrase="]);
+    };
+    // Tệp còn sót từ lần trước làm `/file/add` báo lỗi.
     remove_files(api)?;
-    imported.map(|_| ())
+    let file = format!("=file-name={CA_FILE}");
+    let imported = upload(api, CA_FILE, ca)
+        .and_then(|_| api.call(&["/certificate/import", &file, "=passphrase="]));
+    let removed = remove_files(api);
+    imported?;
+    removed.map(|_| ())
 }
 
 fn preconditions(api: &mut impl Api, gateway: &str) -> Result<(String, (u32, u32), Vec<String>)> {
@@ -192,10 +203,18 @@ fn install_with<A: Api, S: Service>(
 ) -> Result<NetwatchOutcome> {
     let mut api = connect()?;
     let (full_version, release, wans) = preconditions(&mut api, gateway)?;
-    check_ca(release, &request.ca_pem)?;
+    let ca = router_ca(release, &request.ca_pem)?;
 
     // Đăng nhập và đọc danh sách trước khi đổi bất cứ thứ gì trên router.
     let mut service = login()?;
+    if let Some(found) = service
+        .server_version()
+        .filter(|found| found != SUPPORTED_VERSION)
+    {
+        return Err(format!(
+            "Máy chủ NetWatch đang chạy bản {found}, ứng dụng chỉ hỗ trợ bản {SUPPORTED_VERSION}. Chưa thay đổi gì; cần cập nhật ứng dụng."
+        ));
+    }
     let existing = service.projects()?;
     let chosen = if request.project_id.is_empty() {
         let name = request.name.trim().to_lowercase();
@@ -215,7 +234,7 @@ fn install_with<A: Api, S: Service>(
         )
     };
     // Phiên mới: đăng nhập máy chủ có thể làm phiên cũ hết hạn.
-    trust(&mut connect()?, release, &request.ca_pem)?;
+    trust(&mut connect()?, ca.as_deref())?;
     let project = match chosen {
         Some(project) => project,
         None => service.create(&request.name, &request.model, &request.mode)?,

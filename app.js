@@ -208,7 +208,7 @@ function advance(){
    }
    phase='code';showSecrets=false;
  } else {
-   if(!copiedSteps.has(step) && !window.confirm('Anh chưa sao chép lệnh bước này trong phiên làm việc. Vẫn tiếp tục?'))return;
+   if(!window.MTDesktop && !copiedSteps.has(step) && !window.confirm('Anh chưa sao chép lệnh bước này trong phiên làm việc. Vẫn tiếp tục?'))return;
    step++;phase='form';furthest=Math.max(furthest,step);showSecrets=false;
  }
  renderStep();window.scrollTo({top:0,behavior:'smooth'});

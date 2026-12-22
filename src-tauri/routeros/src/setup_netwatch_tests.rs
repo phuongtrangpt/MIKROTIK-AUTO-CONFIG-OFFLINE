@@ -12,6 +12,9 @@ struct Router {
     marker: String,
     files: Vec<(String, usize)>,
     import_fails: bool,
+    ca_import_fails: bool,
+    /// Nội dung các tệp CA đã tải lên.
+    ca_uploads: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -68,9 +71,18 @@ impl Api for Fake {
                 vec![]
             }
             "/file/add" => {
-                let size = value("=contents=").len();
-                router.files.push((value("=name="), size));
+                let (name, contents) = (value("=name="), value("=contents="));
+                if router.files.iter().any(|(seen, _)| *seen == name) {
+                    return Err("Router từ chối: tệp đã có.".into());
+                }
+                router.files.push((name.clone(), contents.len()));
+                if name == CA_FILE {
+                    router.ca_uploads.push(contents);
+                }
                 vec![]
+            }
+            "/certificate/import" if router.ca_import_fails => {
+                return Err("Router từ chối tệp CA.".into());
             }
             "/file/print" => router
                 .files
@@ -121,12 +133,16 @@ struct Server {
     installer: Option<String>,
     seen: bool,
     paired: bool,
+    version: Option<&'static str>,
 }
 
 #[derive(Clone)]
 struct FakeServer(Rc<RefCell<Server>>);
 
 impl Service for FakeServer {
+    fn server_version(&mut self) -> Option<String> {
+        self.0.borrow().version.map(str::to_string)
+    }
     fn projects(&mut self) -> Result<Vec<Project>> {
         let server = self.0.borrow();
         Ok(vec![Project {
@@ -171,6 +187,7 @@ fn server() -> FakeServer {
     FakeServer(Rc::new(RefCell::new(Server {
         name: "Khách A",
         seen: true,
+        version: Some(SUPPORTED_VERSION),
         ..Server::default()
     })))
 }
@@ -278,11 +295,10 @@ fn never_sends_an_unexpected_installer_to_the_router() {
 
 #[test]
 fn checks_the_router_before_asking_for_a_key() {
-    let cases: [(&str, fn(&mut Router)); 4] = [
+    let cases: [(&str, fn(&mut Router)); 3] = [
         ("7.17", |r| r.version = "7.16.2 (stable)"),
         ("NTP", |r| r.ntp = "waiting"),
         ("không do NetWatch", |r| r.script_comment = Some("của tôi")),
-        ("CA", |r| r.version = "7.18"),
     ];
     for (wanted, change) in cases {
         let (fake, server) = (router(), server());
@@ -318,4 +334,102 @@ fn a_failed_login_leaves_the_router_untouched() {
     .unwrap_err();
     assert!(error.contains("Sai tên"));
     assert!(fake.0.borrow().log.iter().all(|w| w[0].ends_with("/print")));
+}
+
+#[test]
+fn an_unsupported_server_version_changes_nothing() {
+    for project in [String::new(), id()] {
+        let (fake, newer) = (router(), server());
+        newer.0.borrow_mut().version = Some("1.0.34");
+        let error = run(&fake, &newer, &request(&project, "B", true)).unwrap_err();
+        assert!(
+            error.contains("1.0.34") && error.contains(SUPPORTED_VERSION),
+            "{error}"
+        );
+        assert!(newer.0.borrow().calls.is_empty());
+        assert!(fake.0.borrow().log.iter().all(|w| w[0].ends_with("/print")));
+    }
+}
+
+#[test]
+fn an_unreadable_server_version_does_not_block() {
+    let (fake, unknown) = (router(), server());
+    unknown.0.borrow_mut().version = None;
+    let outcome = run(&fake, &unknown, &request(&id(), "", false)).unwrap();
+    assert_eq!(outcome.status, "receiving");
+}
+
+fn old_router() -> Fake {
+    let fake = router();
+    fake.0.borrow_mut().version = "7.17.2 (stable)";
+    fake
+}
+
+/// Các chứng chỉ trong gói nhúng.
+fn blocks() -> Vec<String> {
+    const END: &str = "-----END CERTIFICATE-----";
+    DEFAULT_CA
+        .replace("\r\n", "\n")
+        .split_inclusive(END)
+        .map(|block| block.trim().to_string())
+        .filter(|block| !block.is_empty())
+        .collect()
+}
+
+#[test]
+fn every_embedded_root_is_a_certificate() {
+    let blocks = blocks();
+    assert_eq!(blocks.len(), 2);
+    for block in blocks {
+        assert!(block.starts_with("-----BEGIN CERTIFICATE-----\n"));
+        assert!(native_tls::Certificate::from_pem(block.as_bytes()).is_ok());
+    }
+}
+
+#[test]
+fn old_routeros_gets_the_embedded_roots_unless_a_ca_is_given() {
+    let custom = blocks().pop().unwrap();
+    let bundle = blocks().join("\n");
+    let pasted = format!("  {}\r\n", custom.replace('\n', "\r\n"));
+    for (ca_pem, wanted) in [("", &bundle), (pasted.as_str(), &custom)] {
+        let fake = old_router();
+        // Tệp CA còn sót từ lần trước không được chặn lần này.
+        fake.0.borrow_mut().files.push((CA_FILE.into(), 1));
+        let mut request = request(&id(), "", false);
+        request.ca_pem = ca_pem.into();
+        assert_eq!(run(&fake, &server(), &request).unwrap().status, "receiving");
+        assert_eq!(fake.0.borrow().ca_uploads, std::slice::from_ref(wanted));
+        assert_eq!(sent(&fake, "/certificate/import"), 1);
+        assert_eq!(sent(&fake, "/certificate/settings/set"), 0);
+        assert!(fake.0.borrow().files.is_empty());
+    }
+}
+
+#[test]
+fn routeros_7_19_uploads_no_ca_file() {
+    let fake = router();
+    fake.0.borrow_mut().version = "7.19 (stable)";
+    let mut request = request(&id(), "", false);
+    request.ca_pem = "không dùng tới".into();
+    run(&fake, &server(), &request).unwrap();
+    assert!(fake.0.borrow().ca_uploads.is_empty());
+    assert_eq!(sent(&fake, "/certificate/import"), 0);
+    assert_eq!(sent(&fake, "/certificate/settings/set"), 1);
+}
+
+#[test]
+fn a_bad_or_refused_ca_stops_before_the_key() {
+    let (fake, untouched) = (old_router(), server());
+    let mut bad = request("", "B", false);
+    bad.ca_pem = "không phải PEM".into();
+    let error = run(&fake, &untouched, &bad).unwrap_err();
+    assert!(error.contains("không hợp lệ"), "{error}");
+    assert!(untouched.0.borrow().calls.is_empty());
+    assert!(fake.0.borrow().log.iter().all(|w| w[0].ends_with("/print")));
+
+    let (fake, refused) = (old_router(), server());
+    fake.0.borrow_mut().ca_import_fails = true;
+    assert!(run(&fake, &refused, &request("", "B", false)).is_err());
+    assert!(refused.0.borrow().calls.is_empty());
+    assert!(fake.0.borrow().files.is_empty());
 }

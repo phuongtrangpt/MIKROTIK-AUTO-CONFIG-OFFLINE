@@ -188,7 +188,7 @@ Chưa kiểm chứng (cần CHR hoặc router thật):
 
 ### Đã làm cho Bước 5 (WireGuard, NetWatch)
 
-Hai mục tùy chọn, độc lập, chỉ mở sau khi Bước 3 đã ping được Internet. Chưa thử trên CHR, router thật hay máy chủ NetWatch thật (chỉ test giả lập).
+Hai mục tùy chọn, độc lập, chỉ mở sau khi Bước 3 đã ping được Internet. Chưa thử trên CHR. NetWatch đã chạy thật trên router và máy chủ (22/12/2026); WireGuard mới cấu hình trên router, chưa bắt tay từ máy khách.
 
 WireGuard (`routeros/src/setup_vpn.rs`):
 
@@ -202,9 +202,10 @@ NetWatch (`netwatch.rs`, `setup_netwatch.rs`):
 
 - HTTPS tối thiểu trên `native-tls`, xác minh chứng chỉ bằng kho CA của Windows; thêm thư viện `serde_json`. Mật khẩu, cookie, khóa không lưu, không log.
 - Kiểm router (RouterOS 7.17+, device-mode, NTP `synchronized`, script `netwatch-collect` không lạ, danh sách WAN) trước khi xin khóa. 409 thì hỏi rồi mới gọi lại với `replace=true`.
-- RouterOS từ 7.19 bật `builtin-trust-anchors`; 7.17–7.18 người dùng đưa tệp CA (PEM).
+- RouterOS từ 7.19 bật `builtin-trust-anchors`. Với 7.17–7.18, ô CA để trống thì ứng dụng nạp gói nhúng `routeros/src/netwatch_roots.pem` (ISRG Root X1 và X2 của Let's Encrypt, xuất từ kho tin cậy Windows); người dùng nhập CA riêng thì dùng CA đó. Đã đạt trên hAP ac lite 7.17.2 (22/12/2026): nhập gói nhúng và router gửi dữ liệu qua `check-certificate=yes`. **Chưa kiểm chứng:** nhập lại khi CA đã có.
+- Trước khi đổi router, tạo dự án hay xin khóa, ứng dụng đọc `vX.Y.Z` ở trang công khai `GET /login`; khác bản hỗ trợ (`SUPPORTED_VERSION`, 1.0.33) thì dừng. Không đọc được thì đi tiếp (kiểm khuôn bộ cài vẫn bảo vệ). Chưa chạy thử đoạn đọc này với máy chủ thật.
 - Bộ cài được đẩy thành tệp riêng `studio-setup-netwatch.rsc` (tiền tố để được dọn cùng tệp tạm), dry-run, import nền, rồi xóa; chờ `lastSeen` mới hơn lần trước.
-- **Mô hình tin cậy:** bộ cài phải trùng từng byte với khuôn bản 1.0.33 (`routeros/src/netwatch_installer_*.rsc`, sinh từ `lib/routeros.ts`); chỉ khóa 64 ký tự hex và mã dự án được khác. Giới hạn: khuôn lấy từ kho, chưa đối chiếu với máy chủ đang chạy; máy chủ đổi bất kỳ ký tự nào thì phải cập nhật khuôn. Bộ thu thập vẫn đọc, gửi cấu hình mạng và ping địa chỉ máy chủ yêu cầu.
+- **Mô hình tin cậy:** bộ cài phải trùng từng byte với khuôn bản 1.0.33 (`routeros/src/netwatch_installer_*.rsc`, sinh từ `lib/routeros.ts`); chỉ khóa 64 ký tự hex và mã dự án được khác. Ngày 22/12/2026: máy chủ đang chạy đúng 1.0.33 (theo trang `/login`) và hai khuôn trùng từng byte với bộ sinh ở nhánh chính của kho. Bộ cài thật máy chủ trả đã qua kiểm khuôn. Máy chủ chạy dạng add-on Home Assistant: tuỳ chọn `ingest_url` phải dùng đúng tên miền `mang.vietphuong.io.vn`, địa chỉ nội bộ thì ứng dụng từ chối. Giới hạn: máy chủ đổi bất kỳ ký tự nào thì phải cập nhật khuôn. Bộ thu thập vẫn đọc, gửi cấu hình mạng và ping địa chỉ máy chủ yêu cầu.
 - Thứ tự: kiểm router, đăng nhập và đọc dự án, rồi mới đổi router; xin khóa trước khi ghi danh sách WAN.
 
 Chưa kiểm chứng:
@@ -219,8 +220,16 @@ Thiết bị: hAP ac lite (RB952Ui-5ac2nD), RouterOS 7.17.2, máy tính cắm `e
 
 - Đạt: MNDP, đăng nhập MAC-Telnet, Bước 1 (LAN, DHCP, `api-ssl`), Bước 3 (firewall, NAT, PPPoE, ping qua WAN), WireGuard cấu hình trên router (flash trống khoảng 3,4 MB).
 - Bước 2 không chạy: router đã có sẵn `fetch` và `scheduler` (mode `advanced`), nên `device-mode/update` và xác nhận vật lý vẫn chưa kiểm chứng.
-- Chưa thử: Bước 4 (VLAN, PPPoE Server, QoS), bắt tay WireGuard từ máy khách, NetWatch.
+- Chưa thử: Bước 4 (VLAN, PPPoE Server, QoS), bắt tay WireGuard từ máy khách. NetWatch chạy đạt ở lượt sau, sau khi router được reset và cài lại Bước 1, 3; máy chủ báo nhận dữ liệu và `lastSeen` tiếp tục tăng.
 - Lỗi tìm thấy và đã sửa: lần đăng nhập terminal đầu sau reset, router hỏi xem giấy phép `[Y/n]` và ứng dụng nhầm thành yêu cầu đổi mật khẩu.
+
+### Thử qua giao diện và phần còn tồn (22/12/2026)
+
+- Đạt trên hAP ac lite qua giao diện: tìm router, tiếp tục router đã qua Bước 1, Bước 3 với hai WAN PPPoE (ứng dụng báo ping được Internet trên mọi WAN).
+- Đã sửa: trạng thái từng bước dễ đọc hơn, có dòng "Việc tiếp theo", giải thích khi Bước 4 không có gì để cài, bỏ câu hỏi sao chép lệnh ở bản desktop.
+- **Lỗi chưa sửa:** chọn model "Tùy chỉnh" trước khi nhập danh sách cổng thì cổng WAN bị bỏ trống dù ô chọn vẫn hiện `ether1`.
+- **Lỗi chưa sửa:** đổi gateway LAN thì dòng gợi ý dải DHCP chưa cập nhật (chưa kiểm tra có ảnh hưởng cấu hình không).
+- Chưa kiểm chứng: Bước 4, bắt tay WireGuard từ máy khách, chuyển đường khi rút một WAN, cài NetWatch lại lên router đã có CA.
 
 ### Nhận diện phần cứng
 

@@ -12,4 +12,6 @@ for (const file of ['style.css', 'core.js', 'app.js', 'desktop.js', 'discovery.j
 let html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 html = html.replace('<script src="core.js"></script>', '<script src="desktop-version.js"></script>\n  <script src="core.js"></script>');
 html = html.replace('<script src="update.js"></script>', '<script src="wireguard.js"></script>\n  <script src="rollback.js"></script>\n  <script src="discovery.js"></script>\n  <script src="lan-setup.js"></script>\n  <script src="setup-flow.js"></script>\n  <script src="desktop.js"></script>');
+// Bản desktop tách phần khai cấu hình với phần nạp lên router trong "Tìm router".
+html = html.replace('QUY TRÌNH CẤU HÌNH', 'KHAI CẤU HÌNH (chưa đụng router)');
 fs.writeFileSync(path.join(output, 'index.html'), html);
