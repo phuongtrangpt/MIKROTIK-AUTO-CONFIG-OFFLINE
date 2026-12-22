@@ -89,6 +89,10 @@
       '# Chạy sau khi đã hoàn thành cấu hình cơ sở của MikroTik Studio.',
       ':if ([:len [/ip firewall filter find where comment="Bootstrap block WAN management"]] != 1 || [:len [/ip firewall filter find where comment="Default deny forward"]] != 1) do={ :error "Studio base firewall missing" }',
       ':if ([:len [/interface find where name='+q(name)+']] > 0) do={ :error "WireGuard interface already exists" }',
+      // Không đọc được nguồn của winbox thì dừng ngay, trước khi tạo bất cứ thứ gì.
+      ...(config.winbox === true ? [':local studioService [/ip service get winbox]; '+
+        ':if ([:typeof ($studioService->"address")] = "nothing" && [:typeof ($studioService->"available-from")] = "nothing") '+
+        'do={ :error "Studio: cannot read WinBox allowed addresses, nothing was changed" }'] : []),
       '/interface wireguard add name='+q(name)+' listen-port='+Number(listenPort),
       '/ip address add address='+address+' interface='+q(name),
       '/ip firewall address-list add list=AUTO-LOCAL address='+tunnel.cidr,
@@ -116,7 +120,9 @@
       for (const address of peers) output.push('/ip firewall address-list add list='+q(sources)+' address='+address);
       output.push('/ip firewall filter add chain=input action=accept in-interface='+q(name)+
         ' src-address-list='+q(sources)+' protocol=tcp dst-port=8291 place-before=[find where comment="Drop all other input"]');
-      output.push(':local studioWinbox [/ip service get winbox address]; :if ([:len $studioWinbox] > 0) do={ '+
+      // RouterOS 7.24 đổi thuộc tính address thành available-from: đọc cả mục rồi lấy theo tên.
+      output.push(':local studioService [/ip service get winbox]; :local studioWinbox ($studioService->"address"); '+
+        ':if ([:len $studioWinbox] = 0) do={ :set studioWinbox ($studioService->"available-from") }; :if ([:len $studioWinbox] > 0) do={ '+
         '/ip service set winbox address=($studioWinbox,[:toarray '+q(peers.join(','))+']) }');
     }
     for (const network of allowed) {

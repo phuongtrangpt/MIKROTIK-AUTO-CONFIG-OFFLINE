@@ -451,3 +451,127 @@ fn falls_back_to_the_old_session_when_no_new_one_opens() {
     assert!(error.contains("Đã gỡ"), "{error}");
     assert!(table(&fake, "/interface/wireguard").is_empty());
 }
+
+/// Router 7.24: trường nguồn tên `available-from`, có thêm mục dynamic trùng tên.
+fn router_available_from(sources: &str) -> Fake {
+    let fake = router();
+    fake.0.borrow_mut().tables.insert(
+        "/ip/service".into(),
+        vec![
+            row(&[
+                (".id", "*d"),
+                ("name", "api-ssl"),
+                ("dynamic", "true"),
+                ("disabled", "false"),
+            ]),
+            row(&[
+                (".id", "*s"),
+                ("name", "api-ssl"),
+                ("available-from", sources),
+                ("disabled", "false"),
+            ]),
+        ],
+    );
+    fake
+}
+
+fn service_sets(fake: &Fake) -> Vec<Vec<String>> {
+    fake.0
+        .borrow()
+        .log
+        .iter()
+        .filter(|w| w[0] == "/ip/service/set")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn appends_the_client_to_available_from() {
+    let fake = router_available_from("192.168.1.0/24");
+    run(&fake, &options("vpn.example.com"), &mut 0).unwrap();
+    assert_eq!(
+        service_sets(&fake),
+        [[
+            "/ip/service/set",
+            "=.id=*s",
+            "=available-from=192.168.1.0/24,10.241.0.2/32"
+        ]]
+    );
+    let services = table(&fake, "/ip/service");
+    assert_eq!(field(&services[0], "available-from"), "");
+    assert!(!services[1].contains_key("address"));
+    // Proplist phải xin cả hai tên, nếu không router thật không trả trường mới.
+    assert!(fake
+        .0
+        .borrow()
+        .log
+        .iter()
+        .filter(|w| w[0] == "/ip/service/print")
+        .all(|w| w[1].contains(",address,available-from")));
+}
+
+#[test]
+fn leaves_an_unrestricted_available_from_alone() {
+    let fake = router_available_from("");
+    run(&fake, &options("vpn.example.com"), &mut 0).unwrap();
+    assert!(service_sets(&fake).is_empty());
+}
+
+#[test]
+fn restores_available_from_after_it_was_changed() {
+    let fake = router_available_from("192.168.1.0/24");
+    let handle = fake.clone();
+    let mut opened = 0;
+    // Set nguồn xong thì không mở được phiên mới: phải hoàn tác bằng phiên cũ.
+    let error = wireguard_with(
+        &mut || {
+            opened += 1;
+            if opened == 1 {
+                Ok(handle.clone())
+            } else {
+                Err("Lỗi giao tiếp RouterOS (TimedOut).".into())
+            }
+        },
+        "192.168.1.1",
+        "CA",
+        &options("vpn.example.com"),
+        &mut |_| Ok(()),
+        Duration::ZERO,
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains("Đã gỡ"), "{error}");
+    assert_eq!(service_sets(&fake).len(), 2);
+    assert_eq!(
+        field(&table(&fake, "/ip/service")[1], "available-from"),
+        "192.168.1.0/24"
+    );
+    assert!(table(&fake, "/interface/wireguard").is_empty());
+}
+
+#[test]
+fn reports_when_available_from_cannot_be_restored() {
+    // Lệnh trả nguồn cũ bị từ chối sau khi đã thêm IP client.
+    let fake = router_available_from("192.168.1.0/24");
+    fake.0.borrow_mut().fail = vec!["=available-from=192.168.1.0/24"];
+    let handle = fake.clone();
+    let mut opened = 0;
+    let error = wireguard_with(
+        &mut || {
+            opened += 1;
+            if opened == 1 {
+                Ok(handle.clone())
+            } else {
+                Err("Lỗi giao tiếp RouterOS (TimedOut).".into())
+            }
+        },
+        "192.168.1.1",
+        "CA",
+        &options("vpn.example.com"),
+        &mut |_| Ok(()),
+        Duration::ZERO,
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains("CHƯA gỡ"), "{error}");
+}

@@ -93,6 +93,18 @@ fn adapters() -> Result<Vec<Nic>, String> {
     Ok(list)
 }
 
+/// Chế độ lab (chỉ bản debug): biến `STUDIO_LAB_ADAPTER` nêu tên một card, kể cả card ảo.
+/// Khi đặt biến này thì việc dò MNDP và MAC-Telnet (bind vào card) chỉ dùng card đó. Giới hạn
+/// này không áp dụng cho kết nối API/TCP: chúng vẫn đi theo bảng định tuyến của Windows.
+fn lab_adapter() -> Option<String> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var("STUDIO_LAB_ADAPTER")
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
 /// Mọi card đang hoạt động, kể cả card ảo (VPN, Hyper-V) để phát hiện trùng subnet.
 fn all_adapters() -> Result<Vec<Nic>, String> {
     let failed = || "Không đọc được danh sách card mạng của Windows.".to_string();
@@ -112,6 +124,7 @@ fn all_adapters() -> Result<Vec<Nic>, String> {
             return Err(failed());
         }
         let mut list = Vec::new();
+        let lab = lab_adapter();
         let mut next = first.cast_const();
         // SAFETY: con trỏ Next trỏ trong `buffer`, còn sống suốt vòng lặp.
         while let Some(adapter) = unsafe { next.as_ref() } {
@@ -120,16 +133,19 @@ fn all_adapters() -> Result<Vec<Nic>, String> {
             if adapter.OperStatus != IfOperStatusUp {
                 continue;
             }
-            let usable = (wired || adapter.IfType == IF_TYPE_IEEE80211)
-                && adapter.PhysicalAddressLength == 6
-                && is_hardware(adapter);
+            let name = wide_string(adapter.FriendlyName);
+            let usable = adapter.PhysicalAddressLength == 6
+                && match &lab {
+                    Some(wanted) => wired && name == *wanted,
+                    None => (wired || adapter.IfType == IF_TYPE_IEEE80211) && is_hardware(adapter),
+                };
             let mut mac = [0; 6];
             mac.copy_from_slice(&adapter.PhysicalAddress[..6]);
             let addresses = preferred_ipv4(adapter);
             // SAFETY: `Flags` và các bit-field cùng là một u32 trong union.
             let flags = unsafe { adapter.Anonymous2.Flags };
             list.push(Nic {
-                name: wide_string(adapter.FriendlyName),
+                name,
                 mac,
                 ip: addresses.first().map(|(address, _)| *address),
                 wired,

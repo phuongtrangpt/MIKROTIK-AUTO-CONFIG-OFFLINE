@@ -38,3 +38,18 @@ test('site-to-site initiator uses an external endpoint and retains LAN routes', 
   remote.networks = '192.168.1.0/24';
   assert.equal(WG.render(setup('site',[remote]),C.defaultState()).script,'');
 });
+
+test('WinBox over VPN reads both source property names and stops before any change if neither exists', () => {
+  const config = {...setup('remote',[peer('10.80.0.2')]), winbox:true};
+  const {errors, script} = WG.render(config, C.defaultState());
+  assert.deepEqual(errors, []);
+  assert.doesNotMatch(script, /get winbox address/);
+  assert.match(script, /:typeof \(\$studioService->"address"\)\] = "nothing" && \[:typeof \(\$studioService->"available-from"\)\] = "nothing"\) do=\{ :error /);
+  assert.match(script, /:set studioWinbox \(\$studioService->"available-from"\)/);
+  assert.match(script, /set winbox address=\(\$studioWinbox,\[:toarray "10\.80\.0\.2\/32"\]\)/);
+  const guard = script.indexOf('cannot read WinBox allowed addresses');
+  for (const change of ['/interface wireguard add','/ip address add','/ip firewall address-list add','/ip firewall filter add','/ip service set']) {
+    assert.ok(guard >= 0 && guard < script.indexOf(change), change);
+  }
+  assert.doesNotMatch(WG.render(setup('remote',[peer('10.80.0.2')]), C.defaultState()).script, /ip service/);
+});

@@ -226,6 +226,10 @@ pub fn prepare(options: Options) -> Result<Provision> {
     } else {
         let (ca, leaf, leaf_key) = certificates(&id, router_ip)?;
         script.push_str(":local studioApiCert [:tostr [/ip service get api-ssl certificate]];\n:if (![/ip service get api-ssl disabled] && [:len $studioApiCert] > 0 && $studioApiCert != \"none\") do={ :error \"Studio: API-SSL already has a certificate. Use existing certificate mode.\" };\n");
+        // Đọc nguồn đang giới hạn trước khi tạo bất cứ thứ gì. Đọc cả mục rồi lấy theo tên
+        // trường: RouterOS 7.24 đổi `address` thành `available-from`. Không thấy cả hai thì
+        // dừng, vì coi là "trống" sẽ ghi đè giới hạn đang có bằng dải rộng hơn.
+        script.push_str(":local studioApiService [/ip service get api-ssl];\n:if ([:typeof ($studioApiService->\"address\")] = \"nothing\" && [:typeof ($studioApiService->\"available-from\")] = \"nothing\") do={ :error \"Studio: cannot read API-SSL allowed addresses, nothing was changed\" };\n:local studioApiSources ($studioApiService->\"address\");\n:if ([:len $studioApiSources] = 0) do={ :set studioApiSources ($studioApiService->\"available-from\") };\n");
         for (extension, pem) in [
             ("ca.crt", ca.as_str()),
             ("crt", leaf.as_str()),
@@ -252,7 +256,7 @@ pub fn prepare(options: Options) -> Result<Provision> {
     if !options.reuse_ssl {
         // Không thay danh sách nguồn bằng mỗi IP VPN: như vậy LAN sẽ mất API-SSL. Đã có
         // danh sách thì thêm vào; đang mở cho mọi nguồn thì thu về các dải riêng.
-        script.push_str(&format!("/ip service set api-ssl disabled=no port={api_port} certificate=[/certificate get $cert name];\n:local studioApiSources [/ip service get api-ssl address];\n:if ([:len $studioApiSources] > 0) do={{ /ip service set api-ssl address=($studioApiSources,[:toarray \"{client_ip}/32\"]) }} else={{ /ip service set api-ssl address=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 }};\n"));
+        script.push_str(&format!("/ip service set api-ssl disabled=no port={api_port} certificate=[/certificate get $cert name];\n:if ([:len $studioApiSources] > 0) do={{ /ip service set api-ssl address=($studioApiSources,[:toarray \"{client_ip}/32\"]) }} else={{ /ip service set api-ssl address=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 }};\n"));
     }
     if endpoint.ends_with(".mynetname.net") && endpoint.parse::<IpAddr>().is_err() {
         script.push_str("/ip cloud set ddns-enabled=yes;\n");
@@ -301,6 +305,27 @@ mod tests {
         assert!(provision
             .script
             .contains("($studioApiSources,[:toarray \"10.241.0.2/32\"])"));
+        // Đọc được cả hai tên trường nguồn của /ip service.
+        assert!(provision
+            .script
+            .contains("($studioApiService->\"address\")"));
+        assert!(provision
+            .script
+            .contains("($studioApiService->\"available-from\")"));
+        assert!(!provision.script.contains("get api-ssl address"));
+        // Không đọc được nguồn thì dừng trước mọi lệnh tạo hoặc sửa.
+        let at = |text: &str| provision.script.find(text).unwrap();
+        let guard = at("cannot read API-SSL allowed addresses");
+        for change in [
+            "/file add",
+            "/certificate import",
+            "/interface wireguard add",
+            "/ip address add",
+            "/ip firewall filter add",
+            "/ip service set",
+        ] {
+            assert!(guard < at(change), "{change}");
+        }
         assert!(!provision
             .script
             .contains("set api-ssl address=10.241.0.2/32"));

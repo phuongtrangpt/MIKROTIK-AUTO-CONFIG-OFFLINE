@@ -1,7 +1,7 @@
 //! Bước 5a: WireGuard quản trị từ xa, cấu hình trực tiếp qua API-SSL.
 //!
 //! Không sinh script nên khóa riêng của router không nằm trong tệp nào trên router. Lỗi
-//! giữa chừng thì gỡ lại mọi mục đã thêm (nhận theo comment) và trả `address=` của api-ssl.
+//! giữa chừng thì gỡ lại mọi mục đã thêm (nhận theo comment) và trả danh sách nguồn của api-ssl.
 
 use super::{cidr_range, field, open_api, parse_cidr, read_state, yes, Api, Auth};
 use crate::{
@@ -33,7 +33,20 @@ pub struct VpnResult {
 
 struct ApiSsl {
     id: String,
+    /// Tên trường nguồn mà router trả về; khi set phải dùng đúng tên này.
+    field: &'static str,
     address: String,
+}
+
+/// Danh sách nguồn của một mục `/ip/service`. RouterOS 7.24 đổi `address` thành
+/// `available-from`; bản cũ hơn (7.21) vẫn dùng `address`.
+fn service_sources(row: &Row) -> (&'static str, &str) {
+    let renamed = field(row, "available-from");
+    if renamed.is_empty() {
+        ("address", field(row, "address"))
+    } else {
+        ("available-from", renamed)
+    }
 }
 
 /// Điều kiện chung của Bước 5: router đã qua Bước 3 và đúng IP LAN của phiên.
@@ -115,7 +128,7 @@ fn labelled(api: &mut impl Api, path: &str, label: &str) -> Result<Vec<String>> 
 fn undo(api: &mut impl Api, api_ssl: &ApiSsl, label: &str) -> Result<()> {
     // Lỗi của một lệnh không được dừng việc gỡ các mục còn lại; kết quả xét ở bước đọc lại.
     if !api_ssl.address.is_empty() {
-        let _ = set_sources(api, &api_ssl.id, &api_ssl.address);
+        let _ = set_sources(api, api_ssl, &api_ssl.address);
     }
     for path in LABELLED {
         let remove = format!("{path}/remove");
@@ -131,11 +144,11 @@ fn undo(api: &mut impl Api, api_ssl: &ApiSsl, label: &str) -> Result<()> {
     let restored = api
         .call(&[
             "/ip/service/print",
-            "=.proplist=.id,address",
+            "=.proplist=.id,address,available-from",
             "?name=api-ssl",
         ])?
         .iter()
-        .any(|row| field(row, ".id") == api_ssl.id && field(row, "address") == api_ssl.address);
+        .any(|row| field(row, ".id") == api_ssl.id && service_sources(row).1 == api_ssl.address);
     if !restored {
         return Err("Chưa trả được nguồn của api-ssl.".into());
     }
@@ -151,11 +164,11 @@ fn restore_ddns(api: &mut impl Api, previous: &str) -> Result<()> {
     }
 }
 
-fn set_sources(api: &mut impl Api, id: &str, address: &str) -> Result<()> {
+fn set_sources(api: &mut impl Api, api_ssl: &ApiSsl, sources: &str) -> Result<()> {
     api.call(&[
         "/ip/service/set",
-        &format!("=.id={id}"),
-        &format!("=address={address}"),
+        &format!("=.id={}", api_ssl.id),
+        &format!("={}={sources}", api_ssl.field),
     ])?;
     Ok(())
 }
@@ -212,7 +225,7 @@ fn add_items(api: &mut impl Api, plan: &Managed, before: &str, api_ssl: &ApiSsl)
     // Danh sách trống nghĩa là mọi nguồn: giữ nguyên. Có danh sách thì thêm, không thay.
     if !api_ssl.address.is_empty() {
         let sources = format!("{},{}/32", api_ssl.address, profile.client_ip);
-        set_sources(api, &api_ssl.id, &sources)?;
+        set_sources(api, api_ssl, &sources)?;
     }
     Ok(())
 }
@@ -278,14 +291,18 @@ fn wireguard_with<A: Api>(
     let api_ssl = api
         .call(&[
             "/ip/service/print",
-            "=.proplist=.id,address,disabled,dynamic",
+            "=.proplist=.id,address,available-from,disabled,dynamic",
             "?name=api-ssl",
         ])?
         .iter()
         .find(|row| !yes(field(row, "dynamic")) && !yes(field(row, "disabled")))
-        .map(|row| ApiSsl {
-            id: field(row, ".id").to_string(),
-            address: field(row, "address").to_string(),
+        .map(|row| {
+            let (name, sources) = service_sources(row);
+            ApiSsl {
+                id: field(row, ".id").to_string(),
+                field: name,
+                address: sources.to_string(),
+            }
         })
         .ok_or("Không đọc được dịch vụ api-ssl.")?;
 
