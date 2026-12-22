@@ -104,7 +104,7 @@ def main():
 
             # Bước 1 thật chạy trên router mode=home, nơi scheduler bị tắt.
             console = power_cycle_for_device_mode(console, tool, 'mode=home', disk, args.qemu, args.tap)
-            print(console.command('/system/device-mode/print'), flush=True)
+            print(console.command('/system/device-mode/print without-paging'), flush=True)
             console.check('[/system/device-mode/get mode] = "home"')
             console.check('[/system/device-mode/get scheduler] = false')
             print('PASS device-mode: xác nhận bằng ngắt điện, router sang mode=home', flush=True)
@@ -115,7 +115,7 @@ def main():
 
             console = power_cycle_for_device_mode(console, tool, 'fetch=yes scheduler=yes',
                                                   disk, args.qemu, args.tap)
-            print(console.command('/system/device-mode/print'), flush=True)
+            print(console.command('/system/device-mode/print without-paging'), flush=True)
             console.check('[/system/device-mode/get fetch] = true')
             console.check('[/system/device-mode/get scheduler] = true')
             print('PASS device-mode: bật fetch và scheduler qua MAC-Telnet', flush=True)
