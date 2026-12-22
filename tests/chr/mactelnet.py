@@ -88,7 +88,9 @@ def lan_step(console, tool, tap):
     console.check('[/ip service get api-ssl certificate] = "studio-lan-server"')
     console.check('[:len [/system scheduler find]] = 0')
     # Chạy lần hai phải bị từ chối vì router không còn trống.
-    tool.run('lan-apply', '--port', 'ether2', fails=True)
+    again = tool.run('lan-apply', '--port', 'ether2', fails=True)
+    if 'Router không còn trống' not in again:
+        raise AssertionError('lan-apply lần hai phải từ chối vì router không còn trống')
     # CHR không cấp DHCP cho TAP của máy chạy test: đặt tay một địa chỉ trong subnet mới.
     subprocess.run(['sudo', '-n', 'ip', 'address', 'add', '192.168.77.50/24', 'dev', tap], check=True)
     try:
@@ -166,6 +168,10 @@ def main():
             tool.run('bridge-test', '--port', 'ether2')
             print('PASS :execute vẫn chạy khi scheduler bị device-mode tắt', flush=True)
 
+            # CI đã ghi nhận DHCP Client có mặt trở lại sau lần ngắt điện đổi device-mode, dù đã
+            # xóa ở đầu kịch bản. Xóa lần nữa để Bước 1 chạy trên router trống.
+            console.command('/ip dhcp-client remove [find]')
+            console.check('[:len [/ip dhcp-client find]] = 0')
             # In tình trạng router ngay trước Bước 1 để biết mục nào còn sót nếu bị từ chối.
             tool.run('precheck')
             lan_step(console, tool, args.tap)
