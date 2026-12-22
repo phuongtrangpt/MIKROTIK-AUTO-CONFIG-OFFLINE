@@ -45,7 +45,7 @@
     if (port && wanPorts.includes(port)) {
       list.push({level: 'warn', text: 'Máy tính đang cắm vào ' + port + ', cổng được chọn làm WAN trong dự án. Hãy chuyển sang một cổng LAN.'});
     } else if (port === 'ether1') {
-      list.push({level: 'warn', text: 'ether1 thường là cổng WAN và bị cấu hình mặc định chặn quản trị. Nên cắm vào cổng LAN, ví dụ ether2.'});
+      list.push({level: 'warn', text: 'ether1 thường là cổng WAN và bị cấu hình mặc định chặn quản trị. Hãy cắm vào một cổng LAN.'});
     }
     return list;
   }

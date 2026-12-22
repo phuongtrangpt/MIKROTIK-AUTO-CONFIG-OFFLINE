@@ -142,7 +142,7 @@ CI `chr` đang đỏ từ commit `6a559e8`.
 - Wi-Fi chỉ để xem; kết nối MAC-Telnet bắt buộc qua dây.
 - Lệnh reset No Default Configuration chỉ cho sao chép, app không tự chạy.
 
-Thử tại nhà với RB951: cắm `ether2`, mở app, bấm **Tìm router**, đóng WinBox trước khi bấm **Kiểm tra router** (WinBox có thể giữ cổng 20561). Công cụ dòng lệnh `tests/router/spike.ps1` vẫn dùng được.
+Thử tại nhà với RB951: cắm `ether3` (dự án mặc định dùng `ether1`, `ether2` làm WAN), mở app, bấm **Tìm router**, đóng WinBox trước khi bấm **Kiểm tra router** (WinBox có thể giữ cổng 20561). Công cụ dòng lệnh `tests/router/spike.ps1` vẫn dùng được.
 
 ## Thiết bị thử nghiệm
 
