@@ -250,7 +250,7 @@ def verify_recursive(console, upstream, scratch):
 def ping_received(console, address, source):
     """Số trả lời nhận được; 0 cả khi RouterOS báo lỗi vì không có đường."""
     output = console.command(':do { :put ("RECV=" . [/ping address=' + address + ' src-address=' + source +
-                             ' count=3]) } on-error={ :put "RECV=err" }')
+                             ' count=4]) } on-error={ :put "RECV=err" }')
     found = re.search(r'(?m)^\s*RECV=(\d+|err)\s*$', output)
     if not found:
         raise AssertionError(output)
@@ -279,6 +279,7 @@ def verify_wan_through_table(console, wan, gateway):
         console.command(f'/routing rule add src-address={source}/32 dst-address={gateway}/32 '
                         f'action=lookup-only-in-table table={table} comment="studio-wan-check"')
         console.check('[:len [/routing rule find where comment="studio-wan-check"]] = 1')
+        time.sleep(2)  # Như RULE_SETTLE: gói đầu có thể còn đi đường cũ.
 
     def remove_rule():
         console.command('/routing rule remove [find where comment="studio-wan-check"]')
@@ -286,7 +287,7 @@ def verify_wan_through_table(console, wan, gateway):
 
     add_rule(f'rt_WAN{wan}')
     for attempt in range(10):
-        if ping_received(console, gateway, source) > 0:
+        if ping_received(console, gateway, source) >= 2:
             break
         time.sleep(1)
     else:
@@ -295,7 +296,8 @@ def verify_wan_through_table(console, wan, gateway):
     # Kiểm chứng âm: gateway vẫn nối trực tiếp trong main, nên chỉ rule trỏ bảng rỗng
     # mới làm ping hỏng. Ping vẫn thành công nghĩa là rule không lái ping của router.
     add_rule('studio-empty')
-    if ping_received(console, gateway, source) != 0:
+    # Cùng tiêu chí với ứng dụng: một gói lọt theo đường cũ không được tính là đạt.
+    if ping_received(console, gateway, source) > 1:
         raise AssertionError('Routing rule does not steer router-originated ping')
     remove_rule()
 

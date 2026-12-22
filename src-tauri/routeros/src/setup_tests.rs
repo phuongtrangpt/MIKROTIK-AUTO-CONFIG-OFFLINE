@@ -297,6 +297,8 @@ impl Api for Fake {
                     .map_or("main".to_string(), |(_, _, table)| table.clone());
                 // Nhiều WAN thì bắt buộc có IP nguồn đi cùng rule.
                 assert_eq!(through == "main", value(words, "=src-address=").is_empty());
+                let count = if through == "main" { "3" } else { "4" };
+                assert_eq!(value(words, "=count="), count);
                 router.pinged.push(through);
                 if router.fail_ping {
                     return Err("RouterOS từ chối lệnh.".into());
@@ -718,7 +720,7 @@ fn device_mode_is_sent_once_and_only_when_needed() {
 }
 
 fn verify(fake: &Fake) -> Result<Vec<WanCheck>> {
-    verify_with(&mut || Ok(fake.clone()))
+    verify_with(&mut || Ok(fake.clone()), Duration::ZERO)
 }
 
 fn installed(wan: usize, routes: Vec<(&'static str, &'static str)>) -> Fake {
@@ -757,6 +759,20 @@ fn step_three_passes_only_when_every_wan_pings_through_its_own_route() {
         fake.0.borrow().markers["studio-step3"],
         "studio:verified:3:3:x"
     );
+}
+
+#[test]
+fn one_leaked_reply_does_not_pass_a_wan() {
+    let fake = installed(2, BOTH.to_vec());
+    fake.0.borrow_mut().ping = 1;
+    assert!(verify(&fake).unwrap().iter().all(|c| !c.ok));
+    assert_eq!(fake.0.borrow().markers["studio-step3"], "studio:ok:3:3:x");
+    fake.0.borrow_mut().ping = 2;
+    assert!(verify(&fake).unwrap().iter().all(|c| c.ok));
+    // Một WAN không dùng rule: một trả lời là đủ.
+    let fake = installed(1, vec![("main", "1")]);
+    fake.0.borrow_mut().ping = 1;
+    assert!(verify(&fake).unwrap()[0].ok);
 }
 
 #[test]

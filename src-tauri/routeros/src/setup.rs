@@ -41,6 +41,8 @@ const DEVICE_MODE_WAIT: Duration = Duration::from_secs(330);
 const PART_WAIT: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_secs(2);
 const PING_TARGET: &str = "8.8.8.8";
+/// Gói đầu sau khi thêm rule định tuyến vẫn có thể đi đường cũ: chờ rule có hiệu lực.
+const RULE_SETTLE: Duration = Duration::from_secs(2);
 
 #[derive(Deserialize, ZeroizeOnDrop)]
 #[serde(rename_all = "camelCase")]
@@ -958,15 +960,21 @@ fn source_address(api: &mut impl Api, gateway: &str, wans: &[String]) -> Result<
 }
 
 fn ping(api: &mut impl Api, source: Option<Ipv4Addr>) -> Result<bool> {
+    // Qua rule tạm thì một trả lời chưa đủ: CHR cho thấy gói đầu vẫn lọt theo đường cũ,
+    // nên WAN chết cũng nhận được 1 gói.
+    let (count, needed) = match source {
+        Some(_) => ("=count=4", 2),
+        None => ("=count=3", 1),
+    };
     let address = format!("=address={PING_TARGET}");
     let source = source.map(|ip| format!("=src-address={ip}"));
-    let mut words = vec!["/ping", &address, "=count=3"];
+    let mut words = vec!["/ping", &address, count];
     words.extend(source.as_deref());
     let replies = api.call(&words)?;
     Ok(replies
         .last()
         .and_then(|row| field(row, "received").parse::<u32>().ok())
-        .is_some_and(|received| received > 0))
+        .is_some_and(|received| received >= needed))
 }
 
 /// Ping qua đúng bảng `rt_WAN<n>`: `/ping` của RouterOS 7 không chọn được bảng, nên thêm
@@ -976,6 +984,7 @@ fn ping_through<A: Api>(
     connect: &mut dyn FnMut() -> Result<A>,
     source: Ipv4Addr,
     table: &str,
+    settle: Duration,
 ) -> Result<bool> {
     remove_check_rules(api)?;
     let from = format!("=src-address={source}/32");
@@ -991,7 +1000,10 @@ fn ping_through<A: Api>(
             &table,
             &comment,
         ])
-        .and_then(|_| ping(api, Some(source)));
+        .and_then(|_| {
+            std::thread::sleep(settle);
+            ping(api, Some(source))
+        });
     // Phiên mới: sau khi hết thời gian chờ, phiên cũ có thể đã hỏng.
     let removed = connect().and_then(|mut fresh| {
         remove_check_rules(&mut fresh)?;
@@ -1011,6 +1023,7 @@ fn check_wan<A: Api>(
     connect: &mut dyn FnMut() -> Result<A>,
     wan: usize,
     wans: &[String],
+    settle: Duration,
 ) -> Result<(bool, &'static str)> {
     let multiple = wans.len() > 1;
     let table = if multiple {
@@ -1046,7 +1059,7 @@ fn check_wan<A: Api>(
         let Some(source) = source_address(api, field(primary, "immediate-gw"), wans)? else {
             return Ok((false, "Không xác định được IP của đường này để kiểm tra."));
         };
-        ping_through(api, connect, source, &table)?
+        ping_through(api, connect, source, &table, settle)?
     } else {
         ping(api, None)?
     };
@@ -1057,7 +1070,10 @@ fn check_wan<A: Api>(
     })
 }
 
-fn verify_with<A: Api>(connect: &mut dyn FnMut() -> Result<A>) -> Result<Vec<WanCheck>> {
+fn verify_with<A: Api>(
+    connect: &mut dyn FnMut() -> Result<A>,
+    settle: Duration,
+) -> Result<Vec<WanCheck>> {
     let mut api = connect()?;
     let progress = read_marker(&mut api, 3)?.1;
     if !progress.complete() {
@@ -1075,7 +1091,7 @@ fn verify_with<A: Api>(connect: &mut dyn FnMut() -> Result<A>) -> Result<Vec<Wan
     }
     let mut checks = Vec::new();
     for wan in 1..=total {
-        let (ok, message) = check_wan(&mut api, connect, wan, &wans)?;
+        let (ok, message) = check_wan(&mut api, connect, wan, &wans, settle)?;
         checks.push(WanCheck { wan, ok, message });
     }
     if checks.iter().all(|check| check.ok) {
@@ -1086,7 +1102,7 @@ fn verify_with<A: Api>(connect: &mut dyn FnMut() -> Result<A>) -> Result<Vec<Wan
 }
 
 pub fn verify(auth: &Auth) -> Result<Vec<WanCheck>> {
-    verify_with(&mut || open_api(auth))
+    verify_with(&mut || open_api(auth), RULE_SETTLE)
 }
 
 #[cfg(test)]
