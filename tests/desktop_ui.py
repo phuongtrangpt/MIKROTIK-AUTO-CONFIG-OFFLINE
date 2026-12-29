@@ -54,7 +54,7 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
           if(cmd==='setup_verify'){ window.__lab.stages.wan.state='verified'; return [{wan:1,ok:true,message:'tốt'},{wan:2,ok:true,message:'tốt'}]; }
           if(cmd==='netwatch_projects') return [];
           if(cmd==='setup_wireguard'||cmd==='setup_netwatch') throw 'Không dùng trong bài thử này.';
-          if(cmd==='update_check') return '2.0.0-alpha.6';
+          if(cmd==='update_check') return '2.0.0-alpha.7';
           if(cmd==='update_install'){ args.progress.onmessage({downloaded:10,total:10}); return; }
           if(cmd==='router_info' && args.connection.host==='router.sn.mynetname.net' && args.connection.tlsName==='' && args.connection.caPem.includes('BEGIN CERTIFICATE')) return {identity:'LAB-RB5009',version:'7.21.5',board:'CHR',uptime:'1h'};
           if(cmd==='vpn_prepare') return {id:'0123456789abcdef',endpoint:args.options.endpoint,routerIp:args.options.routerIp,
@@ -70,7 +70,7 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
           throw new Error(cmd);
         },Channel:class {}}};""")
         page.goto(f'http://127.0.0.1:{server.server_port}/')
-        assert page.locator('#sideVer').inner_text()=='2.0.0-alpha.6'
+        assert page.locator('#sideVer').inner_text()=='2.0.0-alpha.7'
         page.locator('#desktopTheme').click()
         assert page.locator('html').get_attribute('data-theme')=='dark'
         page.locator('#studioUpdateClose').click()

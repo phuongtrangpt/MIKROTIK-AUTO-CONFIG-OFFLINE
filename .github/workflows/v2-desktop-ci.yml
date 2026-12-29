@@ -24,6 +24,10 @@ jobs:
       - run: cargo test --manifest-path src-tauri/routeros/Cargo.toml
       - run: node scripts/prepare-desktop.cjs
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Verify the updater-enabled configuration compiles
+        env:
+          TAURI_CONFIG: '{"plugins":{"updater":{"pubkey":"ci"}}}'
+        run: cargo check --locked --manifest-path src-tauri/Cargo.toml
       - run: npx --yes --package @tauri-apps/cli@2 tauri build --bundles nsis
       - name: Install the Windows package and verify the window opens
         shell: pwsh

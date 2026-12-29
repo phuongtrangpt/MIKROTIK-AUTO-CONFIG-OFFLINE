@@ -1,6 +1,6 @@
 # MikroTik Auto Config Studio — Offline (v1.5.0)
 
-## Desktop v2.0.0-alpha.6
+## Desktop v2.0.0-alpha.7
 
 Nhánh `develop/v2-tauri` xây dựng ứng dụng Windows bằng Tauri 2 và Rust. Tải bộ cài thử nghiệm ở [kênh v2-desktop-preview](https://github.com/phuongtrangpt/MIKROTIK-AUTO-CONFIG-OFFLINE/releases/tag/v2-desktop-preview). Trình hướng dẫn trên `index.html` vẫn chạy được offline trên trình duyệt. Các tính năng desktop xuất hiện trong bộ cài.
 
