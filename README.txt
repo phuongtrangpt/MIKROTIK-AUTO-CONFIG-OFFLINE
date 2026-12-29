@@ -30,7 +30,7 @@ CANH BAO
 - Script chu mat khau that. Khong dang tai TXT/RSC/JSON co mat khau len GitHub.
 - Khong tu dong gui du lieu ra ngoai; giao dien chay offline tren trinh duyet.
 - Chua kiem tra cau hinh tren router MikroTik phan cung. Hay thu router du phong.
-- Khi can su dung WAN DHCP da chieu, kiem tra RouterOS v7 ho tro default-route-tables.
+- Nhieu WAN DHCP: cac modem trung gateway van dung duoc; dai mang cua modem phai khac LAN cua router.
 - Luu IP/MAC Winbox va Safe Mode/console de khoi phuc khi doi Bridge/VLAN.
 
 LIEN HE DICH VU

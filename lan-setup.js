@@ -71,6 +71,38 @@
     return {wan, lan, notes, changed, hasLan: allowed.length > 0};
   }
 
+  // Cổng kèm kiểu; router không trả phần cứng chi tiết thì đoán theo tên.
+  const detectedPorts = (names, hardware) => hardware?.ports?.length
+    ? hardware.ports
+    : names.map(name => ({name, defaultName: name, kind: kindOf(name)}));
+
+  // Yêu cầu Bước 1 lấy từ trang LAN. Có lỗi thì chưa cho nạp; backend vẫn kiểm tra lại.
+  function pagePlan({project, lanPorts, pool, errors = [], router, noPassword}) {
+    const {lan} = project;
+    const request = {
+      gateway: lan.gateway.trim(), poolStart: lan.poolStart.trim() || pool.start, poolEnd: lan.poolEnd.trim() || pool.end,
+      lease: lan.lease, wanPorts: project.wan.map(wan => wan.port), ports: lanPorts
+    };
+    const list = [...errors];
+    const missing = [...new Set([...request.wanPorts, ...lanPorts])].filter(port => !router.ports.includes(port));
+    if (missing.length) list.push('Router không có cổng ' + missing.map(port => port || '(trống)').join(', ') + '. Bấm "Dùng cổng thật của router", hoặc giảm số WAN.');
+    // Hai WAN trùng cổng thì cổng còn lại lọt vào bridge-LAN, về sau phải reset mới lấy ra được.
+    if (new Set(request.wanPorts).size !== request.wanPorts.length) list.push('Các WAN đang trùng cổng: chọn mỗi WAN một cổng riêng, hoặc giảm số WAN.');
+    if (!lanPorts.length) list.push('Không còn cổng LAN: giảm số WAN hoặc đổi cổng WAN.');
+    const inWan = request.wanPorts.includes(router.connected);
+    if (inWan) list.push('Máy tính đang cắm vào ' + router.connected + ', cổng được chọn làm WAN. Chuyển dây sang một cổng LAN rồi kết nối lại.');
+    else if (router.connected && lanPorts.length && !lanPorts.includes(router.connected)) {
+      list.push('Cổng máy tính đang cắm (' + router.connected + ') phải nằm trong bridge-LAN.');
+    }
+    const notes = [
+      sfpWarning(router.detected, lanPorts),
+      lan.dhcp ? '' : 'Dự án đang tắt DHCP LAN nhưng Bước 1 vẫn cài DHCP Server để máy tính nhận IP. Tắt sau trong WinBox nếu cần.',
+      noPassword ? 'Tài khoản router chưa có mật khẩu: nên đặt mật khẩu trong WinBox trước khi cài.' : '',
+      'Chưa cắm dây WAN (Internet) sau Bước 1: router chưa có firewall.'
+    ].filter(Boolean);
+    return {request, errors: list, notes, moveCable: inWan, ports: missing.length > 0 || new Set(request.wanPorts).size !== request.wanPorts.length || !lanPorts.includes(router.connected)};
+  }
+
   const size = bytes => Number.isFinite(bytes) ? Math.round(bytes / 1048576 * 10) / 10 + ' MB' : 'không rõ';
   const OFFLOAD = {supported: 'giữ được Hardware Offload khi lọc VLAN', unsupported: 'mất Hardware Offload khi lọc VLAN'};
   function describeHardware(hardware) {
@@ -103,7 +135,7 @@
     if (status.phase === 'foreign') return result('foreign', 'Router có bridge-LAN hoặc chứng chỉ không do ứng dụng tạo.');
     if (status.phase === 'notStarted') {
       return now - memory.started > START_MS
-        ? result('nothing', 'Router chưa thay đổi gì: script không chạy. Bấm "Kiểm tra router" để làm lại.')
+        ? result('nothing', 'Router chưa thay đổi gì: script không chạy. Bấm "Nạp LAN vào router" để làm lại.')
         : result('wait', 'Đang chờ router bắt đầu chạy script…');
     }
     const next = status.part === memory.part ? memory : {...memory, part: status.part, changed: now};
@@ -138,7 +170,7 @@
   };
   const renewMessage = outcome => RENEW[outcome] || '';
 
-  const api = {STUCK_MS, START_MS, ADDRESS_MS, NO_WAN, kindOf, sfpWarning, splitPorts, describeHardware, defaultPorts, begin, watch, renewMessage, projectPatch, doneMessage};
+  const api = {STUCK_MS, START_MS, ADDRESS_MS, NO_WAN, kindOf, sfpWarning, splitPorts, detectedPorts, pagePlan, describeHardware, defaultPorts, begin, watch, renewMessage, projectPatch, doneMessage};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MTLanSetup = api;
 })(typeof window !== 'undefined' ? window : globalThis);

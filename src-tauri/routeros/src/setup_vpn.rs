@@ -49,12 +49,16 @@ fn service_sources(row: &Row) -> (&'static str, &str) {
     }
 }
 
-/// Điều kiện chung của Bước 5: router đã qua Bước 3 và đúng IP LAN của phiên.
+/// Điều kiện chung của Bước 5: router đã ping được Internet qua mọi WAN và đúng IP LAN của phiên.
 pub(super) fn require_internet(api: &mut impl Api, gateway: &str) -> Result<super::RouterState> {
     let seen = read_state(api)?;
-    if !seen.step1_done || seen.step3.state != "verified" {
-        return Err("Chưa qua Bước 3: cần ping Internet thành công trên từng WAN.".into());
+    if !seen.step1_done {
+        return Err("Router chưa hoàn tất Bước 1.".into());
     }
+    if let Some(step) = seen.running_other_than(0) {
+        return Err(super::busy(step));
+    }
+    seen.require_verified()?;
     let lan = seen.gateway.as_deref().and_then(|a| a.split('/').next());
     if lan != gateway.split('/').next() {
         return Err("IP bridge-LAN trên router khác với phiên đang dùng.".into());
@@ -287,7 +291,7 @@ fn wireguard_with<A: Api>(
                 && !yes(field(row, "dynamic"))
         })
         .map(|row| field(row, ".id").to_string())
-        .ok_or("Router chưa có firewall của Bước 3, không mở thêm dịch vụ.")?;
+        .ok_or("Router chưa có firewall của ứng dụng, không mở thêm dịch vụ.")?;
     let api_ssl = api
         .call(&[
             "/ip/service/print",

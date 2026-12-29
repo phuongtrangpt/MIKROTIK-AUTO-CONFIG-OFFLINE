@@ -167,6 +167,11 @@ pub fn plan(
         errors
             .push("Dự án phải khai báo cổng WAN hợp lệ, đúng tên cổng có trên router.".to_string());
     }
+    // Hai WAN trùng cổng thì cổng WAN thật còn lại sẽ lọt vào bridge.
+    if (1..request.wan_ports.len()).any(|i| request.wan_ports[..i].contains(&request.wan_ports[i]))
+    {
+        errors.push("Các WAN của dự án đang trùng cổng.".to_string());
+    }
     let mut ports: Vec<String> = Vec::new();
     for port in &request.ports {
         if !valid_port(port) || !router_ports.contains(port) {
@@ -680,6 +685,7 @@ mod tests {
         assert!(errors(|r| r.ports.push("ether1".into())).contains("cổng WAN"));
         assert!(errors(|r| r.ports.push("ether9".into())).contains("không tồn tại"));
         assert!(errors(|r| r.ports.push("ether3".into())).contains("hai lần"));
+        assert!(errors(|r| r.wan_ports.push("ether1".into())).contains("trùng cổng"));
         assert!(errors(|r| r.wan_ports.clear()).contains("cổng WAN hợp lệ"));
         // Cổng WAN rác không được làm ether1/ether2 lọt vào bridge.
         let junk = errors(|r| {

@@ -20,21 +20,74 @@ function state() {
   s.qos.enabled = true;
   return s;
 }
+function dhcpState(count) {
+  const s = C.defaultState();
+  s.wan = Array.from({length: count}, (_, i) => ({...s.wan[0], label: 'WAN' + (i + 1), port: 'ether' + (i + 1), type: 'dhcp'}));
+  return s;
+}
 const parts = step => {
   const result = C.setupScripts(state(), step);
   assert.deepEqual(result.errors, []);
   return result.parts;
 };
+const STAGES = [31, 32, 41, 42, 43];
+const stageParts = (stage, s = state()) => {
+  const result = C.stageScripts(s, stage);
+  assert.deepEqual(result.errors, [], 'mô-đun ' + stage);
+  return result.parts;
+};
+const commands = list => list.flatMap(p => p.script.split('\r\n').filter(Boolean));
 const text = step => parts(step).map(p => p.script).join('');
 const flat = list => list.map(p => '# === ' + p.title + '\n' + p.script.replaceAll('\r\n', '\n')).join('');
 
 test('mẫu cho test Rust khớp với core.js', () => {
-  for (const step of [3, 4]) {
-    const file = path.join(__dirname, 'setup', 'step' + step + '.rsc');
-    const made = flat(parts(step));
+  for (const step of [3, 4, ...STAGES]) {
+    const file = path.join(__dirname, 'setup', (step < 10 ? 'step' : 'stage') + step + '.rsc');
+    const made = flat(step < 10 ? parts(step) : stageParts(step));
     if (process.env.STUDIO_UPDATE_FIXTURES) fs.writeFileSync(file, made);
     assert.equal(fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n'), made);
   }
+  const file = path.join(__dirname, 'setup', 'dhcp4.rsc');
+  const made = flat(stageParts(32, dhcpState(4)));
+  if (process.env.STUDIO_UPDATE_FIXTURES) fs.writeFileSync(file, made);
+  assert.equal(fs.readFileSync(file, 'utf8').replaceAll('\r\n', '\n'), made);
+});
+
+const unquote = value => value.replace(/\\(["\\$])/g, '$1');
+const clients = s => {
+  const result = C.render(s);
+  assert.deepEqual(result.errors, []);
+  return result.script.split('\r\n').filter(line => line.startsWith('/ip dhcp-client add'));
+};
+
+test('nhiều WAN DHCP: route của từng đường gắn với cổng của nó trong mọi bảng', () => {
+  for (const count of [2, 3, 4]) {
+    const lines = clients(dhcpState(count));
+    assert.equal(lines.length, count);
+    lines.forEach((line, i) => {
+      assert.match(line, new RegExp('interface=ether' + (i + 1) + ' .*add-default-route=no script="'));
+      assert.doesNotMatch(line, /default-route-tables/);
+      const script = unquote(line.split(' script=')[1].slice(1, -1));
+      assert.ok(script.includes('($"gateway-address" . "%ether' + (i + 1) + '")'));
+      const routes = [...script.matchAll(/add dst-address=0\.0\.0\.0\/0 gateway=\$studioGw routing-table=(\S+) distance=(\d) check-gateway=ping comment="([^"]+)"/g)];
+      assert.deepEqual(routes.map(m => [m[1], Number(m[2])]),
+        [['main', i + 1], ...Array.from({length: count}, (_, n) => ['rt_WAN' + (n + 1), n === i ? 1 : i + 2])]);
+      assert.deepEqual(routes.map(m => m[3]), routes.map(m => 'AUTO dhcp WAN' + (i + 1) + ' ' + m[1]));
+      // Mất lease chỉ gỡ route của chính WAN này.
+      assert.ok(script.endsWith('else={ /ip route remove [find where comment~"^AUTO dhcp WAN' + (i + 1) + ' "] }'));
+      assert.equal(script.split('{').length, script.split('}').length);
+    });
+  }
+});
+
+test('DHCP đi cùng PPPoE cũng gắn cổng; một WAN DHCP giữ route động', () => {
+  const mixed = dhcpState(2);
+  Object.assign(mixed.wan[0], {type: 'pppoe', user: 'u', password: 'p', pppoeMode: 'direct', ispConfirmed: true});
+  const [line, ...rest] = clients(mixed);
+  assert.equal(rest.length, 0);
+  assert.match(line, /%ether2.*AUTO dhcp WAN2 rt_WAN1/);
+  assert.deepEqual(clients(dhcpState(1)), ['/ip dhcp-client add interface=ether1 use-peer-dns=no use-peer-ntp=no disabled=no ' +
+    'add-default-route=yes default-route-tables=main:1 check-gateway=ping']);
 });
 
 test('Bước 3 không tạo lại LAN, DHCP, api-ssl và không chứa phần của Bước 4', () => {
@@ -125,4 +178,135 @@ test('VLAN tên LAN có DHCP bị báo trùng pool-LAN; tên khác thì không',
   s.vlans[0].dhcp = false;
   assert.ok(!C.validate(s).errors.some(e => e.includes('pool-LAN')));
   assert.ok(!C.validate(state()).errors.some(e => e.includes('pool-LAN')));
+});
+
+test('nạp từng trang cho đúng tập lệnh của nạp gộp, không lặp dòng nào', () => {
+  for (const [step, stages] of [[3, [31, 32]], [4, [41, 42, 43]]]) {
+    const each = stages.flatMap(stage => commands(stageParts(stage)));
+    assert.deepEqual([...each].sort(), commands(parts(step)).sort());
+    const lists = each.filter(line => line.includes('address-list add'));
+    assert.equal(new Set(lists).size, lists.length);
+  }
+  // WAN IP tĩnh: mạng nối trực tiếp đi cùng bước WAN.
+  const s = state();
+  Object.assign(s.wan[1], {type: 'static', ip: '203.0.113.2/30', gateway: '203.0.113.1', probe: ''});
+  assert.ok(!commands(stageParts(31, s)).join().includes('203.0.113'));
+  assert.match(stageParts(32, s)[0].script, /list=AUTO-LOCAL address=203\.0\.113\.0\/30/);
+  assert.deepEqual([31, 32].flatMap(n => commands(stageParts(n, s))).sort(), commands(C.setupScripts(s, 3).parts).sort());
+});
+
+test('mô-đun hệ thống không phụ thuộc WAN của dự án', () => {
+  const empty = state();
+  empty.wan = C.defaultState().wan;
+  empty.bypass = 'sai';
+  assert.deepEqual(stageParts(31, empty), stageParts(31));
+  assert.ok(C.stageScripts(empty, 32).errors.some(e => e.startsWith('WAN 1:')));
+  assert.ok(C.stageScripts(empty, 32).errors.some(e => e.startsWith('Bypass')));
+  // Mọi cổng đều thuộc LAN vẫn sinh được.
+  const full = state();
+  full.lan.selectedPorts = ['ether1', 'ether2', 'ether3', 'ether4', 'ether5'];
+  assert.deepEqual(stageParts(31, full), stageParts(31));
+});
+
+test('lỗi của mô-đun khác không chặn, lỗi của chính mô-đun thì chặn', () => {
+  // Dự án vừa mở lại: mất mật khẩu WAN và danh sách thuê bao.
+  const s = state();
+  s.wan[0].password = '';
+  s.wan[0].ispConfirmed = false;
+  s.system.ntp1 = 'sai máy chủ';
+  s.ppp.usersText = '';
+  assert.deepEqual(stageParts(41, s), stageParts(41));
+  assert.deepEqual(stageParts(43, s), stageParts(43));
+  assert.match(stageParts(43, s)[0].script, /target=192\.168\.1\.0\/24,192\.168\.10\.0\/24,10\.20\.0\.0\/24 /);
+  assert.match(C.stageScripts(s, 42).errors.join(' '), /chưa nhập\/import tài khoản/);
+  s.vlans[0].id = 1;
+  assert.match(C.stageScripts(s, 41).errors.join(' '), /VLAN ID phải từ 2/);
+  // Giá trị của mô-đun khác nhưng đi vào lệnh thì vẫn phải đúng.
+  const network = state();
+  network.ppp.network = '10.20.0.0/24 comment=x';
+  assert.match(C.stageScripts(network, 43).errors.join(' '), /network phải dạng/);
+  const dns = state();
+  dns.system.dns1 = '1.1.1.1 x=y';
+  assert.match(C.stageScripts(dns, 42).errors.join(' '), /DNS 1/);
+  // PPPoE Server chạy trên VLAN thì VLAN phải đúng.
+  const tagged = state();
+  tagged.vlans.push({...tagged.vlans[0], id: 20, name: 'vlan20', mode: 'pppoe', dhcp: false, accessPorts: ['ether3']});
+  Object.assign(tagged.lan, {selectedPorts: ['ether3', 'ether4', 'ether5']});
+  Object.assign(tagged.ppp, {mode: 'vlan', vlanId: '20'});
+  assert.match(stageParts(42, tagged)[0].script, /pppoe-server server add interface=vlan20 /);
+  assert.ok(!commands(stageParts(42, tagged)).join().includes('/interface vlan add'));
+  tagged.vlans[1].name = 'vlan 20;x';
+  assert.match(C.stageScripts(tagged, 42).errors.join(' '), /tên interface VLAN/);
+});
+
+test('mô-đun chưa bật hoặc mã lạ trả lỗi rõ ràng, một WAN thì bỏ qua bypass cũ', () => {
+  const s = state();
+  s.vlans = [];
+  s.ppp.enabled = false;
+  s.qos.enabled = false;
+  for (const [stage, wanted] of [[41, /VLAN/], [42, /PPPoE/], [43, /PCQ/], [99, /không hợp lệ/]]) {
+    const result = C.stageScripts(s, stage);
+    assert.match(result.errors.join(' '), wanted);
+    assert.deepEqual(result.parts, []);
+  }
+  s.wan.length = 1;
+  assert.deepEqual(stageParts(32, s).map(p => p.title), ['Đường Internet WAN']);
+});
+
+test('mọi kịch bản WAN sinh được script hợp lệ', () => {
+  assert.equal(new Set(C.WAN_PRESETS.map(p => p.id)).size, 18);
+  for (const preset of C.WAN_PRESETS) {
+    const s = C.defaultState();
+    s.lan.gateway = '192.168.88.1/24';
+    s.wan = preset.types.map((type, i) => ({...s.wan[0], label: 'WAN' + (i + 1), port: 'ether' + (i + 1), type, pppoeMode: 'direct', ispConfirmed: true,
+      user: 'u' + i, password: 'p', ip: '10.' + i + '.0.2/24', gateway: '10.' + i + '.0.1'}));
+    assert.deepEqual(C.validate(s).errors, [], preset.id);
+    const script = commands(stageParts(32, s)).join('\n');
+    assert.equal(script.match(/list member add list=WAN/g).length, preset.types.length, preset.id);
+    assert.equal((script.match(/pppoe-client add/g) || []).length, preset.types.filter(t => t === 'pppoe').length);
+    assert.equal((script.match(/dhcp-client add/g) || []).length, preset.types.filter(t => t === 'dhcp').length);
+    assert.equal(C.wanPreset([...preset.types].reverse()), preset.id);
+  }
+  assert.equal(C.WAN_PRESETS[4].label, '2 đường: PPPoE + DHCP');
+  assert.equal(C.wanPreset(['static', 'static', 'static']), '');
+});
+
+test('áp dụng kịch bản giữ chỗ cho đường đã đúng kiểu', () => {
+  assert.deepEqual(C.presetTypes(['dhcp', 'pppoe'], 'pppoe+dhcp'), ['dhcp', 'pppoe']);
+  assert.deepEqual(C.presetTypes(['dhcp', 'pppoe'], 'pppoe+pppoe+dhcp'), ['dhcp', 'pppoe', 'pppoe']);
+  assert.deepEqual(C.presetTypes(['pppoe', 'pppoe'], 'dhcp'), ['dhcp']);
+  assert.equal(C.presetTypes(['pppoe'], 'lạ'), null);
+});
+
+test('WAN DHCP có cảnh báo trùng dải mạng, không phải lỗi', () => {
+  const s = C.defaultState();
+  s.wan.forEach(w => { w.type = 'dhcp'; });
+  const seen = C.validate(s);
+  assert.deepEqual(seen.errors, []);
+  assert.match(seen.warnings.join(' '), /trùng gateway và trùng dải mạng với nhau .* vẫn được hỗ trợ/);
+  assert.match(seen.warnings.join(' '), /LAN hiện tại 192\.168\.1\.0\/24 đang trùng/);
+  assert.doesNotMatch(seen.warnings.join(' '), /WAN IP tĩnh/);
+  Object.assign(s.wan[1], {type: 'static', ip: '192.168.5.2/24', gateway: '192.168.5.1'});
+  assert.match(C.validate(s).warnings.join(' '), /WAN IP tĩnh \(192\.168\.5\.0\/24\).*chưa được hỗ trợ/);
+  s.wan.length = 1;
+  s.lan.gateway = '192.168.88.1/24';
+  const one = C.validate(s).warnings.join(' ');
+  assert.match(one, /phải khác dải mạng của modem/);
+  assert.doesNotMatch(one, /đang trùng|trùng gateway/);
+  s.wan[0].type = 'pppoe';
+  assert.doesNotMatch(C.validate(s).warnings.join(' '), /WAN DHCP/);
+  assert.doesNotMatch(C.stageScripts(s, 31).warnings.join(' '), /WAN DHCP/);
+});
+
+test('VLAN chồng dải PPPoE Server của dự án thì cả hai trang đều chặn', () => {
+  const s = state();
+  s.ppp.network = '192.168.10.0/24';
+  Object.assign(s.ppp, {gateway: '192.168.10.1', poolStart: '192.168.10.10', poolEnd: '192.168.10.50'});
+  for (const stage of [41, 42]) assert.match(C.stageScripts(s, stage).errors.join(' '), /Chồng dải IP: VLAN 1 và PPPoE Server/, 'mô-đun ' + stage);
+  // Lỗi khác của PPPoE Server không chặn trang VLAN; tắt PPPoE thì hết chồng dải.
+  const other = state();
+  other.ppp.usersText = '';
+  assert.deepEqual(C.stageScripts(other, 41).errors, []);
+  s.ppp.enabled = false;
+  assert.deepEqual(C.stageScripts(s, 41).errors, []);
 });

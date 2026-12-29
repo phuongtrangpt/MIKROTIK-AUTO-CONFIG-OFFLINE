@@ -50,6 +50,42 @@ for (const mode of ['pcc', 'failover', 'recursive']) {
   }
 }
 
+// Nạp từng trang như trình hướng dẫn desktop: 2 WAN DHCP, PPPoE Server chạy trên VLAN riêng.
+{
+  const config = C.defaultState();
+  config.meta.model = 'Tùy chỉnh';
+  config.meta.customPorts = 'ether1 ether2 ether3 ether4 ether5';
+  config.meta.identity = 'CHR-STAGES';
+  config.wan.forEach(wan => { wan.type = 'dhcp'; });
+  Object.assign(config.lan, {portMode:'custom', selectedPorts:['ether3','ether4','ether5']});
+  config.bypass = '192.168.1.50 2';
+  config.vlans.push(
+    {id:10,name:'vlan10',mode:'routed',gateway:'192.168.10.1/24',dhcp:true,
+      poolStart:'',poolEnd:'',internet:true,trunkPorts:[],accessPorts:['ether4']},
+    {id:20,name:'vlan20',mode:'pppoe',gateway:'',dhcp:false,
+      poolStart:'',poolEnd:'',internet:true,trunkPorts:['ether5'],accessPorts:[]});
+  Object.assign(config.ppp, {enabled:true,mode:'vlan',vlanId:'20',usersText:'lab-user,lab-test,10M/20M'});
+  config.qos.enabled = true;
+  for (const stage of [31, 32, 41, 42, 43]) {
+    const result = C.stageScripts(config, stage);
+    if (result.errors.length) throw Error(result.errors.join('\n'));
+    result.parts.forEach((part, index) => fs.writeFileSync(path.join(out, 'stage-' + stage + '-' + (index + 1) + '.rsc'), part.script));
+  }
+}
+
+// Hai modem DHCP cùng gateway, cùng dải và cấp cùng một IP.
+{
+  const config = C.defaultState();
+  config.meta.model = 'Tùy chỉnh';
+  config.meta.customPorts = 'ether1 ether2 ether3 ether4 ether5';
+  config.wan.forEach(wan => { wan.type = 'dhcp'; });
+  for (const stage of [31, 32]) {
+    const result = C.stageScripts(config, stage);
+    if (result.errors.length) throw Error(result.errors.join('\n'));
+    result.parts.forEach((part, index) => fs.writeFileSync(path.join(out, 'samegw-' + stage + '-' + (index + 1) + '.rsc'), part.script));
+  }
+}
+
 const WG = require('../../wireguard.js');
 const {generateKeyPairSync} = require('node:crypto');
 const router = C.defaultState();

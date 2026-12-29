@@ -575,3 +575,17 @@ fn reports_when_available_from_cannot_be_restored() {
     .unwrap();
     assert!(error.contains("CHƯA gỡ"), "{error}");
 }
+
+#[test]
+fn accepts_a_router_installed_page_by_page() {
+    for (state, ok) in [("verified", true), ("ok", false)] {
+        let fake = router();
+        let comment = format!("studio:{state}:2:2:x");
+        fake.0.borrow_mut().tables.insert(
+            "/system/script".into(),
+            vec![row(&[("name", "studio-step32"), ("comment", &comment)])],
+        );
+        assert_eq!(run(&fake, &options(""), &mut 0).is_ok(), ok, "{state}");
+        assert_eq!(adds(&fake).is_empty(), !ok, "{state}");
+    }
+}

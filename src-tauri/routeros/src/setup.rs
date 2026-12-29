@@ -1,9 +1,12 @@
 //! Bước 2–4 qua API-SSL trên router đã qua Bước 1.
 //!
 //! **Nơi sinh script:** lệnh WAN, PCC, NAT, Firewall, VLAN, PPPoE và QoS do `core.js`
-//! (`setupScripts`) sinh từ đúng các khối của script tổng, để không có hai bản logic.
+//! (`setupScripts`, `stageScripts`) sinh từ đúng các khối của script tổng, để không có hai bản logic.
 //! Backend không tin script đó: [`inspect_script`] chỉ cho qua các lệnh trong danh sách,
 //! đọc ra các cổng bị đụng tới, rồi đối chiếu với trạng thái thật trên router.
+//!
+//! Có hai cách nạp, không trộn trên cùng một router: gộp (Bước 3, 4) hoặc từng trang của
+//! trình hướng dẫn (31 hệ thống và firewall, 32 WAN, 41 VLAN, 42 PPPoE Server, 43 PCQ).
 //!
 //! Chỉ dùng API-SSL với đúng CA đã đọc ở Bước 1.
 
@@ -14,6 +17,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     net::{IpAddr, Ipv4Addr},
     time::{Duration, Instant},
 };
@@ -185,6 +189,17 @@ impl Progress {
     }
 }
 
+/// Tiến trình khi nạp theo từng trang.
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Stages {
+    pub system: Progress,
+    pub wan: Progress,
+    pub vlan: Progress,
+    pub ppp: Progress,
+    pub qos: Progress,
+}
+
 #[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RouterState {
@@ -202,7 +217,85 @@ pub struct RouterState {
     pub step4: Progress,
     /// Lượt nạp bộ cài NetWatch.
     pub step5: Progress,
+    pub stages: Stages,
     pub hardware: Hardware,
+}
+
+impl RouterState {
+    /// Có script nào đang chạy trên router không.
+    pub fn running(&self) -> bool {
+        self.running_other_than(0).is_some()
+    }
+
+    /// Bước đang chạy, không tính `step`.
+    fn running_other_than(&self, step: u8) -> Option<u8> {
+        STEPS
+            .into_iter()
+            .find(|&n| n != step && self.progress(n).state == "running")
+    }
+
+    fn progress(&self, step: u8) -> &Progress {
+        match step {
+            3 => &self.step3,
+            5 => &self.step5,
+            31 => &self.stages.system,
+            32 => &self.stages.wan,
+            41 => &self.stages.vlan,
+            42 => &self.stages.ppp,
+            43 => &self.stages.qos,
+            _ => &self.step4,
+        }
+    }
+
+    /// Mọi WAN đã ping được, dù nạp theo cách nào.
+    fn require_verified(&self) -> Result<()> {
+        if self.step3.state == "verified" || self.stages.wan.state == "verified" {
+            return Ok(());
+        }
+        Err("Chưa qua Bước 3 hoặc Bước WAN: cần ping Internet thành công trên từng WAN.".into())
+    }
+
+    /// Nạp gộp và nạp từng trang ghi cùng cấu hình nên không được trộn.
+    fn require_same_method(&self, step: u8) -> Result<()> {
+        let others: &[u8] = match step {
+            3 => &[31, 32],
+            31 | 32 => &[3],
+            4 => &[41, 42, 43],
+            _ => &[4],
+        };
+        match others.iter().find(|&&n| self.progress(n).state != "none") {
+            Some(&other) => Err(format!(
+                "Router đã nạp {} nên không nạp được {}: hai cách nạp ghi cùng một cấu hình.",
+                step_label(other),
+                step_label(step)
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Mọi bước có dấu `studio-step<n>`; tất cả dùng chung tên tệp tạm.
+const STEPS: [u8; 8] = [3, 4, 5, 31, 32, 41, 42, 43];
+
+fn step_label(step: u8) -> &'static str {
+    match step {
+        3 => "Bước 3",
+        4 => "Bước 4",
+        5 => "bộ cài NetWatch",
+        31 => "Bước Thiết bị & bảo mật",
+        32 => "Bước WAN",
+        41 => "Bước VLAN",
+        42 => "Bước PPPoE Server",
+        43 => "Bước PCQ",
+        _ => "bước này",
+    }
+}
+
+fn busy(step: u8) -> String {
+    format!(
+        "Router đang chạy {}. Đợi vài phút rồi đọc lại trạng thái; nếu vẫn kẹt thì khởi động lại router để ứng dụng dọn và ghi dấu lỗi.",
+        step_label(step)
+    )
 }
 
 fn marker_name(step: u8) -> String {
@@ -367,6 +460,13 @@ fn read_state(api: &mut impl Api) -> Result<RouterState> {
         step3: read_marker(api, 3)?.1,
         step4: read_marker(api, 4)?.1,
         step5: read_marker(api, 5)?.1,
+        stages: Stages {
+            system: read_marker(api, 31)?.1,
+            wan: read_marker(api, 32)?.1,
+            vlan: read_marker(api, 41)?.1,
+            ppp: read_marker(api, 42)?.1,
+            qos: read_marker(api, 43)?.1,
+        },
     })
 }
 
@@ -511,8 +611,19 @@ fn runner(step: u8, files: &[String], done: &Progress) -> String {
     lines.join("\n")
 }
 
-/// Xóa mọi tệp tạm của ứng dụng (có thể chứa mật khẩu PPPoE).
+/// Xóa tệp tạm khi không có script nào đang chạy: xóa giữa chừng sẽ làm hỏng lượt đó.
+/// Script đang chạy tự xóa tệp của nó khi xong.
 fn remove_files(api: &mut impl Api) -> Result<usize> {
+    for step in STEPS {
+        if read_marker(api, step)?.1.state == "running" {
+            return Err(busy(step));
+        }
+    }
+    purge_files(api)
+}
+
+/// Xóa mọi tệp tạm của ứng dụng (có thể chứa mật khẩu PPPoE).
+fn purge_files(api: &mut impl Api) -> Result<usize> {
     let ids: Vec<String> = api
         .call(&["/file/print", "=.proplist=.id,name"])?
         .iter()
@@ -627,49 +738,61 @@ fn count(api: &mut impl Api, path: &str, keep: impl Fn(&Row) -> bool) -> Result<
 fn require_clean(api: &mut impl Api, step: u8) -> Result<()> {
     let fixed = |row: &Row| !yes(field(row, "dynamic"));
     let any = |_: &Row| true;
-    let checks: Vec<(&str, usize)> = if step == 3 {
-        vec![
-            (
-                "rule firewall filter",
-                count(api, "/ip/firewall/filter/print", fixed)?,
-            ),
-            ("rule NAT", count(api, "/ip/firewall/nat/print", fixed)?),
-            (
-                "rule mangle",
-                count(api, "/ip/firewall/mangle/print", fixed)?,
-            ),
-            (
-                "PPPoE Client",
-                count(api, "/interface/pppoe-client/print", any)?,
-            ),
-            ("DHCP Client", count(api, "/ip/dhcp-client/print", any)?),
-            (
-                "danh sách WAN",
-                count(api, "/interface/list/print", |row| {
-                    field(row, "name") == "WAN"
-                })?,
-            ),
-        ]
-    } else {
-        vec![
-            (
-                "VLAN",
-                count(api, "/interface/vlan/print", |row| {
-                    !field(row, "name").starts_with("vlan-WAN")
-                })?,
-            ),
-            (
-                "PPPoE Server",
-                count(api, "/interface/pppoe-server/server/print", any)?,
-            ),
-            (
-                "Simple Queue Auto-FairShare",
-                count(api, "/queue/simple/print", |row| {
-                    field(row, "name") == "Auto-FairShare"
-                })?,
-            ),
-        ]
-    };
+    let mut checks: Vec<(&str, usize)> = Vec::new();
+    if matches!(step, 3 | 31) {
+        checks.push((
+            "rule firewall filter",
+            count(api, "/ip/firewall/filter/print", fixed)?,
+        ));
+        checks.push(("rule NAT", count(api, "/ip/firewall/nat/print", fixed)?));
+        checks.push((
+            "danh sách WAN",
+            count(api, "/interface/list/print", |row| {
+                field(row, "name") == "WAN"
+            })?,
+        ));
+    }
+    if matches!(step, 3 | 31 | 32) {
+        checks.push((
+            "rule mangle",
+            count(api, "/ip/firewall/mangle/print", fixed)?,
+        ));
+        checks.push((
+            "PPPoE Client",
+            count(api, "/interface/pppoe-client/print", any)?,
+        ));
+        checks.push(("DHCP Client", count(api, "/ip/dhcp-client/print", any)?));
+    }
+    if step == 32 {
+        checks.push((
+            "cổng trong danh sách WAN",
+            count(api, "/interface/list/member/print", |row| {
+                field(row, "list") == "WAN"
+            })?,
+        ));
+    }
+    if matches!(step, 4 | 41) {
+        checks.push((
+            "VLAN",
+            count(api, "/interface/vlan/print", |row| {
+                !field(row, "name").starts_with("vlan-WAN")
+            })?,
+        ));
+    }
+    if matches!(step, 4 | 42) {
+        checks.push((
+            "PPPoE Server",
+            count(api, "/interface/pppoe-server/server/print", any)?,
+        ));
+    }
+    if matches!(step, 4 | 43) {
+        checks.push((
+            "Simple Queue Auto-FairShare",
+            count(api, "/queue/simple/print", |row| {
+                field(row, "name") == "Auto-FairShare"
+            })?,
+        ));
+    }
     let found: Vec<String> = checks
         .into_iter()
         .filter(|(_, count)| *count > 0)
@@ -683,6 +806,87 @@ fn require_clean(api: &mut impl Api, step: u8) -> Result<()> {
             found.join(", ")
         ))
     }
+}
+
+/// Bước WAN chỉ được bật khi firewall thật trên router còn đủ, không chỉ dựa vào dấu.
+///
+/// Mọi rule đang bật đứng trước rule chặn cuối của `input` và `forward` phải đúng nguyên điều
+/// kiện của một rule ứng dụng sinh. Rule do bước WireGuard thêm không thể có ở đây: bước đó
+/// đòi WAN đã ping được, và khi ấy Bước WAN đã bị từ chối vì nạp rồi.
+fn require_firewall(api: &mut impl Api, lan: (Ipv4Addr, u8)) -> Result<()> {
+    // Không dùng proplist: phải thấy mọi điều kiện của rule.
+    let rows = api.call(&["/ip/firewall/filter/print"])?;
+    let known = guard::FirewallRules::new(lan)?;
+    let (mut api_ssl, mut wan_blocked) = (false, false);
+    let (mut input_closed, mut forward_closed) = (false, false);
+    for (index, row) in rows.iter().enumerate() {
+        let closed = match field(row, "chain") {
+            "input" => input_closed,
+            "forward" => forward_closed,
+            _ => continue,
+        };
+        if closed || yes(field(row, "disabled")) || yes(field(row, "dynamic")) {
+            continue;
+        }
+        let kind = known.find(row).ok_or_else(|| {
+            format!(
+                "Rule số {index} trong /ip firewall filter (cột #) không phải do ứng dụng tạo hoặc đã bị sửa, và đứng trước rule chặn cuối. Nếu là rule tự thêm thì tắt, xóa hoặc dời xuống cuối rồi thử lại; nếu là rule của ứng dụng chưa ai sửa thì giữ nguyên và báo lại lỗi này. Chưa bật WAN."
+            )
+        })?;
+        // Rule bị RouterOS đánh dấu không hợp lệ thì không có tác dụng.
+        if yes(field(row, "invalid")) {
+            continue;
+        }
+        match kind {
+            guard::Kind::ApiSsl => api_ssl = true,
+            guard::Kind::BlockWan => wan_blocked = true,
+            guard::Kind::DropInput => input_closed = true,
+            guard::Kind::DropForward => forward_closed = true,
+            guard::Kind::Other => (),
+        }
+    }
+    (api_ssl && wan_blocked && input_closed && forward_closed)
+        .then_some(())
+        .ok_or_else(|| {
+            "Firewall trên router bị thiếu, bị tắt hoặc sai thứ tự so với Bước Thiết bị & bảo mật. Chưa bật WAN."
+                .into()
+        })
+}
+
+/// Cổng vật lý của mọi đường trong danh sách WAN: `pppoe-WAN1` → `vlan-WAN1` → `ether1`.
+fn wan_ports(api: &mut impl Api, ports: &[String]) -> Result<BTreeSet<String>> {
+    let mut parents = api.call(&["/interface/pppoe-client/print", "=.proplist=name,interface"])?;
+    parents.extend(api.call(&["/interface/vlan/print", "=.proplist=name,interface"])?);
+    let members = api.call(&["/interface/list/member/print", "=.proplist=list,interface"])?;
+    let mut found = BTreeSet::new();
+    for member in members.iter().filter(|row| field(row, "list") == "WAN") {
+        let mut name = field(member, "interface");
+        // Giới hạn số lớp để dữ liệu lạ không tạo vòng lặp.
+        for _ in 0..4 {
+            if ports.iter().any(|port| port == name) {
+                found.insert(name.to_string());
+                break;
+            }
+            match parents.iter().find(|row| field(row, "name") == name) {
+                Some(row) => name = field(row, "interface"),
+                None => break,
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Tên các VLAN đang bật trên `bridge-LAN`.
+fn lan_vlans(api: &mut impl Api) -> Result<Vec<String>> {
+    Ok(api
+        .call(&[
+            "/interface/vlan/print",
+            "=.proplist=name,interface,disabled",
+        ])?
+        .iter()
+        .filter(|row| field(row, "interface") == "bridge-LAN" && !yes(field(row, "disabled")))
+        .map(|row| field(row, "name").to_string())
+        .collect())
 }
 
 /// Kiểm mọi điều kiện ngay trên router. Trả về số phần đã xong từ lần trước.
@@ -700,8 +904,17 @@ fn prerequisites(
     if !seen.device_mode.as_ref().is_some_and(DeviceMode::ready) {
         return Err("Chưa qua Bước 2: device-mode cần bật fetch và scheduler.".into());
     }
-    if step == 4 && seen.step3.state != "verified" {
-        return Err("Chưa qua Bước 3: cần ping Internet thành công trên từng WAN.".into());
+    if let Some(other) = seen.running_other_than(step) {
+        return Err(busy(other));
+    }
+    seen.require_same_method(step)?;
+    match step {
+        3 | 31 => (),
+        32 if !seen.stages.system.complete() => {
+            return Err(format!("Chưa nạp xong {}.", step_label(31)));
+        }
+        32 => (),
+        _ => seen.require_verified()?,
     }
     let (address, prefix) = seen
         .gateway
@@ -711,7 +924,8 @@ fn prerequisites(
     if gateway.split('/').next() != Some(address.to_string().as_str()) {
         return Err("IP bridge-LAN trên router khác với phiên đang dùng.".into());
     }
-    let progress = if step == 3 { &seen.step3 } else { &seen.step4 };
+    let progress = seen.progress(step);
+    let label = step_label(step);
     let finished = match progress.state.as_str() {
         "none" => 0,
         // Script chạy nền đổi dấu sang `running` ở lệnh đầu tiên: còn `sending` là chưa chạy.
@@ -722,33 +936,41 @@ fn prerequisites(
         "sending" if progress.part <= 1 => 0,
         "sending" => {
             return Err(format!(
-                "Bước {step} đang cài dở ({}/{} phần) với cấu hình khác. Dùng đúng cấu hình cũ để làm tiếp, hoặc reset router và làm lại.",
+                "{label} đang cài dở ({}/{} phần) với cấu hình khác. Dùng đúng cấu hình cũ để làm tiếp, hoặc reset router và làm lại.",
                 progress.part - 1, progress.total
             ))
         }
-        _ if progress.complete() => return Err(format!("Bước {step} đã được cài trên router.")),
+        _ if progress.complete() => return Err(format!("{label} đã được cài trên router.")),
         "ok" if progress.total == parts.len() && progress.hash == hash => progress.part,
         "ok" => {
             return Err(format!(
-                "Bước {step} đang cài dở ({}/{} phần) với cấu hình khác. Dùng đúng cấu hình cũ để làm tiếp, hoặc reset router và làm lại.",
+                "{label} đang cài dở ({}/{} phần) với cấu hình khác. Dùng đúng cấu hình cũ để làm tiếp, hoặc reset router và làm lại.",
                 progress.part, progress.total
             ))
         }
         "running" => {
             return Err(format!(
-                "Phần {} của Bước {step} chưa báo xong. Đợi rồi đọc lại; nếu router đã khởi động lại thì reset và làm lại.",
+                "Phần {} của {label} chưa báo xong. Đợi rồi đọc lại; nếu router đã khởi động lại thì reset và làm lại.",
                 progress.part
             ))
         }
         _ => {
             return Err(format!(
-                "Bước {step} lần trước bị lỗi ở phần {}. Reset No Default Configuration rồi làm lại từ Bước 1.",
+                "{label} lần trước bị lỗi ở phần {}. Reset No Default Configuration rồi làm lại từ Bước 1.",
                 progress.part
             ))
         }
     };
 
-    let touched = inspect_script(step, parts, &seen.ports, (address, prefix))?;
+    if step == 32 {
+        require_firewall(api, (address, prefix))?;
+    }
+    let vlans = if step == 42 {
+        lan_vlans(api)?
+    } else {
+        Vec::new()
+    };
+    let touched = inspect_script(step, parts, &seen.ports, (address, prefix), &vlans)?;
     let connected = management_port(api)?;
     if !seen.bridge_ports.contains(&connected) {
         return Err("Máy tính không cắm vào cổng của bridge-LAN.".into());
@@ -763,9 +985,19 @@ fn prerequisites(
             "Cổng WAN {port} đang nằm trong bridge-LAN. Đổi cổng WAN của dự án hoặc làm lại Bước 1."
         ));
     }
+    if !touched.changed.is_empty() {
+        if let Some(port) = wan_ports(api, &seen.ports)?
+            .intersection(&touched.changed)
+            .next()
+        {
+            return Err(format!(
+                "Cổng {port} đang là WAN trên router nên không dùng cho VLAN hay PPPoE Server được. Chọn cổng khác."
+            ));
+        }
+    }
     if finished == 0 {
         require_clean(api, step)?;
-        if step == 4 {
+        if matches!(step, 4 | 41) {
             let bridge = api.call(&[
                 "/interface/bridge/print",
                 "=.proplist=vlan-filtering",
@@ -798,7 +1030,7 @@ fn apply_with<A: Api>(
     parts: &[Part],
     timing: &Timing,
 ) -> Result<()> {
-    if !matches!(step, 3 | 4)
+    if !matches!(step, 3 | 4 | 31 | 32 | 41 | 42 | 43)
         || parts.is_empty()
         || parts.len() > MAX_PARTS
         || parts.iter().map(|p| p.script.len()).sum::<usize>() > MAX_SCRIPT
@@ -912,12 +1144,18 @@ pub fn apply(auth: &Auth, step: u8, parts: &[Part]) -> Result<()> {
 }
 
 /// Xóa tệp tạm còn sót (ứng dụng bị đóng giữa chừng). Trả về số tệp đã xóa.
-pub fn cleanup(auth: &Auth) -> Result<usize> {
-    remove_files(&mut open_api(auth)?)
+/// `force`: người dùng đã xác nhận xóa dù dấu trên router vẫn báo đang chạy.
+pub fn cleanup(auth: &Auth, force: bool) -> Result<usize> {
+    let mut api = open_api(auth)?;
+    if force {
+        purge_files(&mut api)
+    } else {
+        remove_files(&mut api)
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Điều kiện qua Bước 3
+// Điều kiện qua Bước 3 hoặc Bước WAN
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct WanCheck {
@@ -957,6 +1195,26 @@ fn source_address(api: &mut impl Api, gateway: &str, wans: &[String]) -> Result<
         .filter(|row| !yes(field(row, "disabled")))
         .find_map(|row| field(row, "address").split('/').next()?.parse().ok())
         .filter(|ip: &Ipv4Addr| !ip.is_unspecified() && !ip.is_loopback()))
+}
+
+/// Mạng (số 32 bit đầu, cuối) của các IP đang bật trên một giao diện.
+fn networks(api: &mut impl Api, interface: &str) -> Result<Vec<(u32, u32)>> {
+    let query = format!("?interface={interface}");
+    Ok(api
+        .call(&["/ip/address/print", "=.proplist=address,disabled", &query])?
+        .iter()
+        .filter(|row| !yes(field(row, "disabled")))
+        .filter_map(|row| parse_cidr(field(row, "address")))
+        .map(|(address, prefix)| cidr_range(address, prefix))
+        .collect())
+}
+
+/// Modem phát cùng dải với `bridge-LAN`: không chọn route nào chữa được.
+fn overlaps_lan(api: &mut impl Api, wan: &str) -> Result<bool> {
+    let lan = networks(api, "bridge-LAN")?;
+    Ok(networks(api, wan)?
+        .iter()
+        .any(|w| lan.iter().any(|l| w.0 <= l.1 && l.0 <= w.1)))
 }
 
 fn ping(api: &mut impl Api, source: Option<Ipv4Addr>) -> Result<bool> {
@@ -1026,6 +1284,15 @@ fn check_wan<A: Api>(
     settle: Duration,
 ) -> Result<(bool, &'static str)> {
     let multiple = wans.len() > 1;
+    // Danh sách WAN được tạo theo đúng thứ tự WAN 1, 2…
+    if let Some(interface) = wans.get(wan - 1) {
+        if overlaps_lan(api, interface)? {
+            return Ok((
+                false,
+                "Mạng của modem trùng dải LAN của router: đổi dải LAN hoặc đổi dải trên modem.",
+            ));
+        }
+    }
     let table = if multiple {
         format!("rt_WAN{wan}")
     } else {
@@ -1075,10 +1342,15 @@ fn verify_with<A: Api>(
     settle: Duration,
 ) -> Result<Vec<WanCheck>> {
     let mut api = connect()?;
-    let progress = read_marker(&mut api, 3)?.1;
-    if !progress.complete() {
-        return Err("Bước 3 chưa cài xong trên router.".into());
+    let mut installed = None;
+    for step in [32, 3] {
+        let progress = read_marker(&mut api, step)?.1;
+        if progress.complete() {
+            installed = Some((step, progress));
+            break;
+        }
     }
+    let (step, progress) = installed.ok_or("WAN chưa cài xong trên router.")?;
     let wans: Vec<String> = api
         .call(&["/interface/list/member/print", "=.proplist=list,interface"])?
         .iter()
@@ -1096,7 +1368,7 @@ fn verify_with<A: Api>(
     }
     if checks.iter().all(|check| check.ok) {
         let done = Progress::of("verified", progress.part, progress.total, &progress.hash);
-        write_marker(&mut api, 3, &done)?;
+        write_marker(&mut api, step, &done)?;
     }
     Ok(checks)
 }

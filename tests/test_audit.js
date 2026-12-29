@@ -108,7 +108,7 @@ test('WAN type matrix: all combinations of PPPoE, DHCP, Static for two links',()
  for(const a of ['pppoe','dhcp','static'])for(const b of ['pppoe','dhcp','static']){
   const s=filled();[a,b].forEach((type,i)=>{s.wan[i].type=type;if(type==='static'){s.wan[i].ip=`172.16.${i}.2/30`;s.wan[i].gateway=`172.16.${i}.1`;} });
   const out=good(s);assert(out.includes('/routing table add name=rt_WAN1'));assert(out.includes('/routing table add name=rt_WAN2'));
-  if(a==='dhcp'||b==='dhcp')assert(out.includes('default-route-tables='));
+  if(a==='dhcp'||b==='dhcp')assert(/dhcp-client add [^\r\n]*add-default-route=no script=/.test(out)&&!out.includes('default-route-tables='));
  }
 });
 test('Read-only diagnostics include connection, route and firewall checks',()=>{

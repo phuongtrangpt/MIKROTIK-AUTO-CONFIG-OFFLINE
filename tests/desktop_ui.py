@@ -7,7 +7,7 @@ import argparse
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--chromium', help='Optional executable path, defaults to the Playwright Chromium')
-parser.add_argument('--screenshot', help='Ghi ảnh màn hình chọn router ở cỡ cửa sổ tối thiểu')
+parser.add_argument('--screenshot', help='Ghi ảnh từng chặng kết nối và các trang nạp ở cỡ cửa sổ tối thiểu, cạnh tệp này')
 args = parser.parse_args()
 workspace = Path(__file__).resolve().parents[1]
 with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,directory=workspace/'desktop-dist')) as server:
@@ -18,12 +18,14 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         errors=[]
         page.on('pageerror',lambda error:errors.append(str(error)))
         page.on('dialog',lambda dialog:dialog.accept())
-        page.add_init_script("""window.__lan = {applied:false};
+        page.add_init_script("""window.__lan = {applied:false,wired:true,routers:1};
+          window.__lab = {ready:false,stages:{},steps:[]};
+          const none = () => ({state:'none',part:0,total:0});
           window.__TAURI__ = {core:{invoke:async (cmd,args)=>{
           if(cmd==='update_available') return true;
-          if(cmd==='discover_routers') return {warnings:[],adapters:[{name:'Ethernet',mac:'02:00:00:00:00:01',ip:'169.254.10.2',wired:true}],
-            routers:[{mac:'48:A9:8A:00:00:01',identity:'<b>RB951</b>',board:'RB951Ui-2HnD',version:'7.21.5 (long-term)',platform:'MikroTik',
-              port:'ether2',ip:null,uptime:5,adapter:'Ethernet',adapterMac:'02:00:00:00:00:01',wired:true}]};
+          if(cmd==='discover_routers') return {warnings:[],adapters:window.__lan.wired ? [{name:'Ethernet',mac:'02:00:00:00:00:01',ip:'169.254.10.2',wired:true}] : [],
+            routers:window.__lan.wired ? Array.from({length:window.__lan.routers},(_,i)=>({mac:'48:A9:8A:00:00:0'+(i+1),identity:i ? 'hEX' : '<b>RB951</b>',board:'RB951Ui-2HnD',version:'7.21.5 (long-term)',platform:'MikroTik',
+              port:'ether5',ip:null,uptime:5,adapter:'Ethernet',adapterMac:'02:00:00:00:00:01',wired:true})) : []};
           if(cmd==='router_probe' && args.selection.mac==='48:A9:8A:00:00:01') return;
           if(cmd==='router_precheck' && args.password==='test-only-discovery-secret')
             return {identity:'OLD',version:'7.21.5',board:'RB951Ui-2HnD',versionOk:true,leftovers:[{label:'Bridge',count:1}],
@@ -39,7 +41,15 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
               ports:['ether1','ether2','ether3','ether4','ether5']};
           if(cmd==='setup_state' && args.auth.caPem.includes('BEGIN CERTIFICATE')) return {identity:'MikroTik',version:'7.21.5',
             ports:['ether1','ether2','ether3','ether4','ether5'],bridgePorts:['ether3','ether4','ether5'],gateway:'192.168.10.1/24',step1Done:true,
-            deviceMode:{mode:'home',fetch:false,scheduler:false},step3:{state:'none',part:0,total:0},step4:{state:'none',part:0,total:0}};
+            deviceMode:{mode:'home',fetch:window.__lab.ready,scheduler:window.__lab.ready},step3:none(),step4:none(),
+            stages:{system:none(),wan:none(),vlan:none(),ppp:none(),qos:none(),...window.__lab.stages}};
+          if(cmd==='setup_apply' && args.confirmed===true){
+            const key={31:'system',32:'wan',41:'vlan',42:'ppp',43:'qos'}[args.step];
+            window.__lab.steps.push(args.step);
+            window.__lab.stages[key]={state:'ok',part:args.parts.length,total:args.parts.length};
+            return;
+          }
+          if(cmd==='setup_verify'){ window.__lab.stages.wan.state='verified'; return [{wan:1,ok:true,message:'tốt'},{wan:2,ok:true,message:'tốt'}]; }
           if(cmd==='netwatch_projects') return [];
           if(cmd==='setup_wireguard'||cmd==='setup_netwatch') throw 'Không dùng trong bài thử này.';
           if(cmd==='update_check') return '2.0.0-alpha.6';
@@ -62,48 +72,141 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         page.locator('#desktopTheme').click()
         assert page.locator('html').get_attribute('data-theme')=='dark'
         page.locator('#studioUpdateClose').click()
-        page.locator('#desktopDiscover').click()
-        page.locator('#studioFoundList li').wait_for(state='visible')
-        row=page.locator('#studioFoundList li').inner_text()
-        assert '<b>RB951</b>' in row and 'Chưa có IP' in row and 'ether2' in row and 'Ethernet' in row
-        page.locator('#studioFoundList').get_by_role('button',name='Chọn').click()
+        # Bấm Bắt đầu khi chưa có phiên: mở màn kết nối, chưa vào trang nào.
+        page.set_viewport_size({'width':900,'height':600})
+        page.context.grant_permissions(['clipboard-read','clipboard-write'])
+        def dialog_fits():
+            assert page.evaluate("document.querySelector('.studio-dialog').scrollWidth<=document.querySelector('.studio-dialog').clientWidth")
+            assert page.evaluate("document.documentElement.scrollWidth<=900")
+        def shot(name):
+            if not args.screenshot: return
+            for theme in ('dark','light'):
+                page.evaluate("theme=>document.documentElement.setAttribute('data-theme',theme)",theme)
+                page.wait_for_timeout(250)
+                page.screenshot(path=str(Path(args.screenshot).with_name(f'{name}-{theme}.png')))
+        shot('0-chao')
+        page.evaluate("window.__lan.wired=false")
+        page.locator('#nextStep').click()
+        page.locator('#studioPhase1').wait_for(state='visible')
+        assert page.locator('#pageTitle').inner_text()=='Chào mừng'
+        assert page.locator('#studioPhaseTab1').get_attribute('aria-current')=='step'
+        page.wait_for_function("document.querySelector('#studioPrepareStatus').textContent.includes('chưa thấy router')")
+        page.locator('#studioPrepareCopy').click()
+        assert 'no-defaults=yes' in page.evaluate('navigator.clipboard.readText()')
+        dialog_fits()
+        shot('1-chuan-bi')
+        page.keyboard.press('Escape')
+        assert page.locator('.studio-dialog').is_hidden()
+        assert page.locator('#pageTitle').inner_text()=='Chào mừng'
+        page.locator('[data-action="start-wizard"]').click()
+        page.locator('#studioPrepared').click()
+        page.wait_for_function("document.querySelector('#studioScanStatus').textContent.includes('chờ cắm dây')")
+        dialog_fits()
+        shot('2-cho-cam-day')
+        # Nhiều router thì chọn tay; dữ liệu router không thành HTML.
+        page.evaluate("Object.assign(window.__lan,{wired:true,routers:2})")
+        page.locator('#studioFoundList li').first.wait_for(state='visible',timeout=8000)
+        row=page.locator('#studioFoundList li').first.inner_text()
+        assert '<b>RB951</b>' in row and 'Chưa có IP' in row and 'ether5' in row and 'Ethernet' in row
+        dialog_fits()
+        shot('2-nhieu-router')
+        page.evaluate("window.__lan.routers=1")
+        page.locator('#studioFoundList').get_by_role('button',name='Chọn').first.click()
+        page.locator('#studioFoundForm').wait_for(state='visible')
+        assert page.evaluate("document.activeElement.id")=='studioFoundPassword'
+        # Quay về chuẩn bị rồi dò lại: chỉ còn một router thì tự sang đăng nhập.
+        page.locator('#studioFoundBack').click()
+        page.locator('#studioScanBack').click()
+        page.locator('#studioPrepared').click()
+        page.locator('#studioFoundForm').wait_for(state='visible')
         page.wait_for_function("document.querySelector('#studioProbeStatus').textContent.includes('cho phép quản trị')")
-        page.locator('#studioFoundPassword').fill('test-only-discovery-secret')
-        page.get_by_role('button',name='Kiểm tra router').click()
+        dialog_fits()
+        shot('3-dang-nhap')
+        # Rút dây khi đang gõ: báo mất router, giữ chữ và con trỏ.
+        page.locator('#studioFoundPassword').press_sequentially('test-only-disc')
+        page.evaluate("window.__lan.wired=false")
+        page.wait_for_function("document.querySelector('#studioLostStatus').textContent.includes('Mất tín hiệu')",timeout=8000)
+        shot('3-mat-router')
+        page.evaluate("window.__lan.wired=true")
+        page.wait_for_function("document.querySelector('#studioLostStatus').textContent===''",timeout=8000)
+        page.locator('#studioFoundPassword').press_sequentially('overy-secret')
+        page.get_by_role('button',name='Đăng nhập',exact=True).click()
         page.locator('#studioReset').wait_for(state='visible')
         assert 'Bridge: 1' in page.locator('#studioPrecheckResult').inner_text()
         assert page.locator('#studioFoundPassword').input_value()==''
-        page.context.grant_permissions(['clipboard-read','clipboard-write'])
+        page.evaluate('navigator.clipboard.writeText("")')
         page.locator('#studioResetCopy').click()
         assert 'no-defaults=yes' in page.evaluate('navigator.clipboard.readText()')
-        page.set_viewport_size({'width':900,'height':600})
-        assert page.evaluate("document.querySelector('.studio-dialog').scrollWidth<=document.querySelector('.studio-dialog').clientWidth")
-        assert page.evaluate("document.documentElement.scrollWidth<=900")
-        if args.screenshot: page.screenshot(path=args.screenshot)
-        # Bước 1 trên router trống: gợi ý cổng, xác nhận, chờ IP và xác minh api-ssl.
+        dialog_fits()
+        page.locator('#studioReset').scroll_into_view_if_needed()
+        shot('3-con-cau-hinh')
+        # Router trống: vào trang LAN, nhập ngay trên trang rồi nạp.
         page.locator('#studioFoundPassword').fill('test-only-lan-secret')
-        page.get_by_role('button',name='Kiểm tra router').click()
-        page.locator('#studioLanForm').wait_for(state='visible')
-        checked=page.locator('#studioLanPorts input:checked').evaluate_all('boxes=>boxes.map(box=>box.value)')
+        page.get_by_role('button',name='Đăng nhập',exact=True).click()
+        page.locator('.studio-dialog').wait_for(state='hidden')
+        assert page.locator('#pageTitle').inner_text()=='Mạng LAN & DHCP'
+        assert page.locator('[data-path="meta.customPorts"]').input_value()=='ether1 ether2 ether3 ether4 ether5'
+        checked=page.locator('[data-lanport]:checked').evaluate_all('boxes=>boxes.map(box=>box.dataset.lanport)')
         assert checked==['ether3','ether4','ether5'],checked
-        assert page.locator('#studioLanPorts input[value="ether1"]').is_disabled()
-        page.locator('#studioLanGateway').fill('192.168.10.1/24')
-        page.locator('#studioLanGateway').dispatch_event('change')
-        assert page.locator('#studioLanStart').input_value().startswith('192.168.10.')
-        assert page.evaluate("document.querySelector('.studio-dialog').scrollWidth<=document.querySelector('.studio-dialog').clientWidth")
-        page.get_by_role('button',name='Cài LAN và API-SSL').click()
-        page.locator('#studioLanOpen').wait_for(state='visible',timeout=15000)
-        assert 'Hoàn tất Bước 1' in page.locator('#studioLanStatus').inner_text()
+        shot('4-trang-lan')
+        page.locator('[data-path="lan.gateway"]').fill('192.168.10.1/24')
+        page.locator('[data-path="lan.gateway"]').blur()
+        assert page.locator('#stageMain').inner_text()=='Nạp LAN vào router'
+        assert '192.168.10.' in page.locator('#stagePanel').inner_text()
+        assert page.evaluate("document.documentElement.scrollWidth<=900")
+        page.locator('#stageMain').scroll_into_view_if_needed()
+        shot('4-nap-lan')
+        page.locator('#stageMain').click()
+        page.wait_for_function("document.querySelector('#pageTitle').textContent==='Thiết bị & bảo mật'",timeout=15000)
+        assert 'Hoàn tất Bước 1' in page.locator('#stageNote').inner_text()
         assert page.evaluate('window.__lan.request.wanPorts')==['ether1','ether2']
-        # Bước 2–4: bước sau bị khóa tới khi bước trước xong; không tràn ở 900px.
-        page.locator('#studioLanContinue').click()
+        assert page.evaluate('window.__lan.request.ports')==['ether3','ether4','ether5']
+        assert page.evaluate('window.__lan.request.poolStart').startswith('192.168.10.')
+        # Hộp thoại nạp: bước sau bị khóa tới khi bước trước xong; không tràn ở 900px.
+        page.locator('#stageMain').click()
         page.wait_for_function("document.querySelector('#studioSetupState').textContent.includes('device-mode home')")
         assert page.locator('#studioDeviceMode').is_enabled()
         assert page.locator('#studioStep3').is_disabled() and page.locator('#studioStep4').is_disabled()
         assert page.locator('#studioSetupVpn').is_disabled() and page.locator('#studioNwInstall').is_disabled()
-        assert page.evaluate("document.querySelector('.studio-dialog').scrollWidth<=document.querySelector('.studio-dialog').clientWidth")
+        dialog_fits()
+        # Nạp từng trang ở cỡ cửa sổ tối thiểu: bật device-mode rồi hệ thống, WAN, VLAN bỏ qua, PCQ.
+        page.evaluate("window.__lab.ready=true")
+        page.locator('#studioSetupRefresh').click()
+        page.wait_for_function("document.querySelector('#studioSetupState').textContent.includes('fetch bật')")
+        page.locator('#studioSetupWizard').click()
+        title=lambda text: page.wait_for_function("text=>document.querySelector('#pageTitle').textContent===text",arg=text)
+        def panel_fits():
+            assert page.evaluate("document.documentElement.scrollWidth<=900")
+            page.locator('#stageMain').scroll_into_view_if_needed()
+            assert page.locator('#stageMain').is_visible()
+        title('Thiết bị & bảo mật')
+        panel_fits()
+        assert page.locator('#stageNote').get_attribute('role')=='status'
+        page.get_by_role('button',name='Xem lệnh sẽ nạp').click()
+        page.locator('#stagePanel pre').scroll_into_view_if_needed()
+        assert 'Drop all other input' in page.locator('#stagePanel pre').inner_text()
+        panel_fits()
+        if args.screenshot: page.screenshot(path=str(Path(args.screenshot).with_name('5-trang-he-thong.png')))
+        page.locator('#stageMain').click()
+        title('Đường Internet (WAN)')
+        page.locator('#wanPreset').select_option('dhcp+dhcp')
+        assert 'trùng gateway và trùng dải mạng' in page.locator('#stepContent').inner_text()
+        panel_fits()
+        page.locator('#stageMain').click()
+        title('VLAN & phân cổng')
+        assert page.locator('#stageMain').is_hidden()
+        page.locator('#skipStep').click()
+        page.locator('#skipStep').click()
+        title('Chia băng thông PCQ')
+        page.locator('[data-path="qos.enabled"]').check()
+        panel_fits()
+        page.locator('#stageMain').click()
+        title('Kiểm tra & hoàn tất')
+        assert page.evaluate('window.__lab.steps')==[31,32,43]
+        assert 'WireGuard' in page.locator('#stageMain').inner_text()
+        page.locator('#stageDisconnect').click()
+        assert page.locator('#stageMain').inner_text()=='Kết nối lại router'
         page.set_viewport_size({'width':1280,'height':850})
-        page.locator('.studio-close button').click()
         page.locator('#desktopProjects').click()
         page.locator('#studioProjectName').fill('Khách hàng A')
         page.locator('#studioProjectSave').click()
@@ -159,11 +262,17 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         page.locator('#studioProjectName').fill('Khách hàng B')
         page.locator('#studioProjectSave').click()
         page.locator('#studioProjectList li').filter(has_text='Khách hàng A').get_by_role('button',name='Sửa cấu hình').click()
+        # Dự án đã lưu cũng phải kết nối router trước; dữ liệu đã nạp vẫn giữ.
+        page.locator('#studioPhase1').wait_for(state='visible')
+        assert page.locator('#sideProject').inner_text()=='Dự án: Khách hàng A'
+        assert page.locator('#sideNav .navbtn:not([disabled])').count()==0
+        page.locator('.studio-close button').click()
         page.locator('#desktopVpn').click()
         assert page.locator('#studioVpnIp').input_value()==''
         page.locator('.studio-close button').click()
         page.locator('#desktopProjects').click()
         page.locator('#studioProjectList li').filter(has_text='Khách hàng B').get_by_role('button',name='Sửa cấu hình').click()
+        page.locator('.studio-close button').click()
         page.locator('#desktopVpn').click()
         assert page.locator('#studioVpnIp').input_value()=='10.80.0.1/24'
         page.locator('.studio-close button').click()
@@ -195,3 +304,5 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         assert not errors,errors
         print('PASS Chromium desktop UI: alpha version, dark theme, local projects, ephemeral credentials, RouterOS/PPPoE/backup IPC mocks, WireGuard RSC download and update progress')
         browser.close()
+    # Dừng luồng máy chủ trước khi đóng socket để tiến trình thoát mã 0 trên Windows.
+    server.shutdown()

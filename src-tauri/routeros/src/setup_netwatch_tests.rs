@@ -13,6 +13,8 @@ struct Router {
     files: Vec<(String, usize)>,
     import_fails: bool,
     ca_import_fails: bool,
+    /// Trạng thái dấu WAN khi nạp theo từng trang; trống thì router dùng dấu Bước 3.
+    wan_stage: &'static str,
     /// Nội dung các tệp CA đã tải lên.
     ca_uploads: Vec<String>,
 }
@@ -56,7 +58,13 @@ impl Api for Fake {
                 row(&[("list", "WAN"), ("interface", "ether2")]),
             ],
             "/system/script/print" => match value("?name=").as_str() {
-                "studio-step3" => vec![row(&[("comment", "studio:verified:3:3:x")])],
+                "studio-step32" if !router.wan_stage.is_empty() => {
+                    let comment = format!("studio:{}:2:2:x", router.wan_stage);
+                    vec![row(&[("comment", &comment)])]
+                }
+                "studio-step3" if router.wan_stage.is_empty() => {
+                    vec![row(&[("comment", "studio:verified:3:3:x")])]
+                }
                 "studio-step5" if !router.marker.is_empty() => {
                     vec![row(&[(".id", "*5"), ("comment", &router.marker)])]
                 }
@@ -432,4 +440,25 @@ fn a_bad_or_refused_ca_stops_before_the_key() {
     assert!(run(&fake, &refused, &request("", "B", false)).is_err());
     assert!(refused.0.borrow().calls.is_empty());
     assert!(fake.0.borrow().files.is_empty());
+}
+
+#[test]
+fn accepts_a_router_installed_page_by_page() {
+    let (fake, server) = (router(), server());
+    fake.0.borrow_mut().wan_stage = "verified";
+    let outcome = run(&fake, &server, &request(&id(), "", false)).unwrap();
+    assert_eq!(outcome.status, "receiving");
+    let fake = router();
+    fake.0.borrow_mut().wan_stage = "ok";
+    let error = run(&fake, &server, &request(&id(), "", false)).unwrap_err();
+    assert!(error.contains("Bước WAN"), "{error}");
+}
+
+#[test]
+fn waits_for_a_running_step_before_touching_anything() {
+    let (fake, server) = (router(), server());
+    fake.0.borrow_mut().marker = "studio:running:1:1:netwatch".into();
+    let error = run(&fake, &server, &request("", "Khách B", false)).unwrap_err();
+    assert!(error.contains("đang chạy bộ cài NetWatch"), "{error}");
+    assert_eq!(fake.0.borrow().marker, "studio:running:1:1:netwatch");
 }

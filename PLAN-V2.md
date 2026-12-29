@@ -111,6 +111,7 @@ Mỗi giai đoạn duyệt riêng, kèm test.
 | 9 | Trung tâm quản trị và PPPoE | Test API giả lập và CHR |
 | 10 | Mở port, PCC Bypass | Đúng đường đi ở cả 2 WAN |
 | 11 | Giới hạn băng thông | Queue hoạt động cùng PCQ |
+| 12 | Nạp theo từng bước của trình hướng dẫn, kịch bản WAN | Mỗi bước nạp xong mới sang bước sau; CHR đạt |
 
 ### Giai đoạn 0: việc cần làm
 
@@ -245,6 +246,69 @@ Chưa kiểm chứng:
 - Chuỗi `type` thật của `/interface/ethernet/switch` trên từng dòng (đặc biệt E50UG, L009, hAP ax2/ax3, hAP ac2); lệnh này trên CHR và CCR2004 không có chip switch.
 - `type` `wlan`/`wifi` trong `/interface`; `free-memory`, `free-hdd-space` trả về theo byte qua API và console (tài liệu không ghi đơn vị).
 - Tên cổng mặc định của L009 (`sfp1`) và CCR2004 trong dữ liệu test; với máy có thư mục `flash/`, tệp ở gốc nằm trong RAM nên ngưỡng flash có thể chặt hơn cần thiết.
+
+### Giai đoạn 12: Nạp theo từng bước và kịch bản WAN
+
+Yêu cầu của người dùng (29/12/2026): mỗi bước của trình hướng dẫn có nút nạp thẳng vào router, xong bước nào sang bước đó, không phải sao chép lệnh vào WinBox; phần WAN có sẵn nhiều kịch bản (2 PPPoE, PPPoE + DHCP, 2 DHCP, 3–4 đường).
+
+**Thứ tự ở bản desktop** (bản web giữ nguyên 8 bước và cách sao chép lệnh):
+
+| Trang | Nạp | Dấu trên router |
+|---|---|---|
+| 01 Mạng LAN & DHCP | Bước 1 qua MAC-Telnet, nút "Nạp LAN vào router" ngay trên trang, rồi device-mode nếu cần | `studio-lan:done` |
+| 02 Thiết bị & bảo mật | hệ thống, firewall, NAT | `studio-step31` |
+| 03 WAN | WAN, PCC/Failover, Bypass; sau đó tự ping từng WAN | `studio-step32` |
+| 04 VLAN | VLAN, rồi `vlan-filtering=yes` | `studio-step41` |
+| 05 PPPoE Server | PPPoE Server | `studio-step42` |
+| 06 PCQ | Queue | `studio-step43` |
+| 07 Hoàn tất | WireGuard, NetWatch, xuất tệp | `studio-step5` (NetWatch) |
+
+LAN phải đứng trước vì API-SSL cần nó; firewall nằm ở trang 02 nên luôn có trước WAN. Trang "PCC, NAT & Firewall" không còn ở desktop: PCC đi cùng WAN, phần còn lại đi cùng trang 02.
+
+**Kết nối trước, nhập sau** (yêu cầu bổ sung 29/12/2026, chỉ bản desktop): chưa có phiên với router thì không vào được trang nào.
+
+- "Bắt đầu", mở dự án đã lưu và mở mẫu JSON đều mở màn "Kết nối router" ba chặng: **1 Chuẩn bị** (reset No Default Configuration, đặt mật khẩu, cắm dây vào cổng LAN) → **2 Dò router** → **3 Đăng nhập**.
+- Dò ngay khi mở và lặp 3 giây sau mỗi lượt, không chồng lượt, dừng khi đóng. Chỉ chuyển chặng sau khi KTV bấm "Đã reset và đặt mật khẩu, dò router", vì router chưa reset cũng bị dò thấy. Đúng một router kết nối được thì tự sang đăng nhập; nhiều router thì chọn tay. Rút dây lúc đang đăng nhập thì báo và dò tiếp, không xóa chữ đang gõ.
+- Đăng nhập router trống: giữ phiên MAC-Telnet trong bộ nhớ, đưa cổng thật vào dự án (dự án đã sửa thì hỏi trước), mở trang LAN. Phiên này hết khi ngắt kết nối, đổi dự án, hoặc đã có phiên API-SSL.
+- Trang LAN là nơi duy nhất nhập thông số Bước 1. Tiến trình, Thử lại, Hủy chờ và lệnh reset hiện ở khung cuối trang.
+- Router đã cài Bước 1: xác minh API-SSL rồi sang trang kế tiếp. "Router đã cài LAN trước đó" đăng nhập thẳng API-SSL bằng CA đã lưu.
+- Mất phiên giữa chừng: ở lại trang, giữ dữ liệu, có nút "Kết nối lại router". Không có lối bỏ qua để nhập khi chưa có router.
+
+**Sinh lệnh** (`core.js`, `stageScripts(s, stage)`): lấy lại các khối của `createStageScripts`, không viết lại lệnh nào.
+
+- 31 không phụ thuộc WAN: người dùng chưa nhập WAN vẫn nạp được.
+- 32 gồm cả `AUTO-LOCAL` của WAN IP tĩnh. 41, 42 chỉ gồm `address-list` của riêng mình. Lỗi ở mô-đun chưa tới lượt không được chặn mô-đun đang nạp.
+- `setupScripts(s, 3|4)` và mẫu `tests/setup/step3.rsc`, `step4.rsc` không đổi.
+
+**Backend** (`setup.rs`, `setup_guard.rs`): cùng máy trạng thái, mỗi mô-đun là một `step` riêng có dấu và mã băm riêng.
+
+- Mỗi mô-đun chỉ nhận đúng nhóm lệnh của nó. 31 bắt buộc đủ API-SSL accept, drop input, drop forward và không có lệnh WAN.
+- 32: dấu 31 đã xong **và** đọc lại firewall thật trên router: API-SSL accept đứng trước "Drop all other input", "Bootstrap block WAN management" và "Default deny forward" còn đủ, không bị tắt. Thiếu thì không bật WAN.
+- Rule đang bật đứng trước rule chặn cuối của `input` và `forward` phải khớp đúng mọi điều kiện của rule ứng dụng sinh (không chỉ comment). Rule lạ hoặc bị sửa thì từ chối và báo số thứ tự rule.
+- Mỗi WAN được cấu hình phải có dòng `list=WAN` tương ứng trong script.
+- Có bước bất kỳ đang `running` (kể cả NetWatch) thì không nạp, không cài WireGuard/NetWatch và không dọn tệp tạm, vì các bước dùng chung tên tệp. Dấu bị kẹt: khởi động lại router (tự dọn tệp, ghi dấu lỗi), hoặc "Xóa tệp tạm" với xác nhận riêng; nút này chỉ xóa tệp, không sửa dấu.
+- 41, 42 không được dùng cổng vật lý đang là WAN trên router. Dải VLAN chồng dải PPPoE Server của dự án thì chặn ở cả hai trang.
+- 41, 42, 43: Internet đã được xác nhận (dấu 32 hoặc dấu 3 cũ là `verified`), độc lập với nhau. 42 dùng VLAN thì VLAN đó phải có thật trên router.
+- Không trộn với cách cũ: đã có dấu 3 thì từ chối 31, 32; đã có dấu 31 hoặc 32 thì từ chối 3; tương tự với 4 và 41, 42, 43.
+- `setup_verify`, WireGuard, NetWatch chấp nhận cả dấu 32 lẫn dấu 3.
+- `RouterState` thêm `stages: {system, wan, vlan, ppp, qos}`.
+
+**Giao diện:**
+
+- Cuối mỗi trang có khung nạp: trạng thái kết nối, trạng thái mô-đun, một nút chính, "Xem lệnh sẽ nạp" (che mật khẩu). Nạp xong thì tự sang bước sau; WAN chỉ sang khi mọi đường ping được, có thử lại vì PPPoE quay số mất vài giây.
+- Phiên API-SSL giữ trong bộ nhớ khi đóng hộp thoại để nạp tiếp ở các trang; có nút "Ngắt kết nối"; đổi dự án thì xóa phiên. Không lưu mật khẩu.
+- Nạp gộp Bước 3, 4 cũ thu vào mục "Nạp gộp một lượt" trong hộp thoại.
+- Kịch bản WAN: chọn một dòng thì đặt số đường và kiểu từng đường, giữ lại thông tin đã nhập; bớt đường đang có dữ liệu thì hỏi trước. Dùng cho cả bản web. Vẫn tối đa 4 WAN.
+- Cảnh báo khi có WAN DHCP: dải mạng của modem phải khác LAN của router và khác WAN IP tĩnh. Các modem DHCP trùng gateway, trùng dải với nhau thì được hỗ trợ.
+
+**Nhiều WAN DHCP trùng gateway** (ví dụ hai modem đều 192.168.1.1; cả bản web và desktop):
+
+- Từ 2 WAN trở lên, WAN DHCP không có IP giám sát dùng `add-default-route=no`. Script của DHCP Client tạo route mặc định `gateway=<gateway>%<cổng>` cho `main` và mọi `rt_WAN<n>`, giữ nguyên distance, comment `AUTO dhcp WAN<n> <bảng>`. Mất lease thì chỉ gỡ route của WAN đó. Một WAN DHCP giữ route động; WAN có IP giám sát vốn đã gắn cổng.
+- `setup_guard.rs` dựng lại nguyên văn script để so, không nhận biến thể nào khác.
+- `setup_verify` kiểm lần lượt từng WAN nên hai WAN cùng IP vẫn đúng. IP của WAN nằm trong dải `bridge-LAN` thì báo đổi dải LAN hoặc dải modem.
+- CHR `--mode samegw`: hai mạng ảo cùng gateway và cùng IP cấp; bắt buộc route `%cổng` ở từng bảng `active` (có báo cáo chưa xác nhận là bị inactive ở 7.23.2; CI đang dùng 7.21.5).
+
+**Giới hạn:** mô-đun đã nạp thì không nạp đè; muốn đổi phải sửa trong WinBox hoặc reset và làm lại.
 
 ## Thiết bị thử nghiệm
 

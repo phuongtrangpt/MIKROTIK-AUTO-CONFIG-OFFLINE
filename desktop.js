@@ -1,7 +1,7 @@
 'use strict';
 
 window.MTDesktop = {
-  start({projectSnapshot, loadProject, toast, download, copyScript, state, setWireGuard, setLan, setBypass, setPorts}) {
+  start({projectSnapshot, loadProject, toast, download, copyScript, state, setWireGuard, setLan, setBypass, setPorts, redact, currentPage, leavePage, openPage}) {
     const byId = id => document.getElementById(id);
     const button = (id, label) => {
       const item = document.createElement('button');
@@ -24,7 +24,7 @@ window.MTDesktop = {
       setTheme(dark);
       localStorage.setItem('studio-theme', dark ? 'dark' : 'light');
     });
-    document.querySelector('.offline-box').textContent = 'Xuất script offline · API theo yêu cầu';
+    document.querySelector('.offline-box').textContent = 'Nạp qua dây mạng khi anh xác nhận · Xuất tệp offline';
 
     const dialog = document.createElement('dialog');
     dialog.className = 'studio-dialog';
@@ -37,69 +37,66 @@ window.MTDesktop = {
         <ul id="studioProjectList"></ul>
       </section>
       <section id="studioDiscovery" hidden>
-        <h2>Tìm router qua dây mạng</h2>
-        <form id="studioResume" hidden>
-          <h3>Tiếp tục router đã qua Bước 1</h3>
-          <p class="hint">Đăng nhập thẳng API-SSL bằng chứng chỉ CA đã lưu trên máy này, không cần MAC-Telnet. Mở đúng dự án của router trước. Mật khẩu không được lưu.</p>
-          <div class="studio-grid">
-            <div class="field"><label for="studioResumeRouter">Router đã lưu</label><select id="studioResumeRouter"></select></div>
-            <div class="field"><label for="studioResumeUser">Tài khoản</label><input id="studioResumeUser" required maxlength="64" autocomplete="off"></div>
-            <div class="field"><label for="studioResumePassword">Mật khẩu</label><input id="studioResumePassword" type="password" maxlength="128" autocomplete="off"></div>
-          </div>
-          <button class="btn btn-outline" type="submit">Tiếp tục cài đặt</button>
-        </form>
-        <p class="hint">Cắm dây mạng từ máy tính vào một cổng LAN của router. Router chưa có địa chỉ IP vẫn được tìm thấy. Nếu Windows Tường lửa hỏi, cho phép cả mạng Công cộng vì cáp cắm thẳng thường bị xếp vào loại này.</p>
-        <div class="btn-row"><button class="btn btn-primary" id="studioScan" type="button">Quét lại</button></div>
-        <label class="checkrow"><input id="studioScanAuto" type="checkbox" checked> Tự động cập nhật khi cắm thêm dây mạng</label>
-        <p id="studioScanStatus" role="status"></p>
-        <p id="studioScanAdapters" class="hint"></p>
-        <ul id="studioFoundList"></ul>
+        <h2>Kết nối router</h2>
+        <ol class="phase-bar" aria-label="Các chặng kết nối"><li id="studioPhaseTab1">1 Chuẩn bị</li><li id="studioPhaseTab2">2 Dò router</li><li id="studioPhaseTab3">3 Đăng nhập</li></ol>
+        <div id="studioPhase1">
+          <ol class="phase-steps">
+            <li><b>Reset router về trạng thái trống.</b> Mở WinBox → System → Reset Configuration, đánh dấu <b>No Default Configuration</b> rồi bấm Reset; hoặc dán lệnh vào Terminal:
+              <button class="btn btn-outline btn-small" id="studioPrepareCopy" type="button">Sao chép lệnh reset No Default Configuration</button>
+              <p class="callout warn">Lệnh này xóa toàn bộ cấu hình: sao lưu trước nếu cần giữ. Giữ nút reset cứng chỉ đưa router về cấu hình mặc định của hãng, KHÔNG phải trạng thái trống, nên vẫn phải làm bước này.</p></li>
+            <li><b>Đặt mật khẩu cho admin.</b> Đợi router khởi động lại, mở WinBox → Neighbors, bấm vào <b>địa chỉ MAC</b> để đăng nhập, rồi vào System → Password. Một số máy có sẵn mật khẩu in trên tem.</li>
+            <li><b>Cắm dây mạng từ máy tính vào cổng LAN của router.</b> Nên dùng ether5 hoặc cổng cuối. Không cắm vào cổng sẽ làm WAN (thường là ether1, ether2) và <b>chưa cắm dây Internet</b>. Không cần đóng WinBox.</li>
+          </ol>
+          <p id="studioPrepareStatus" class="hint" role="status"></p>
+          <div class="phase-actions"><button class="btn btn-primary" id="studioPrepared" type="button">Đã reset và đặt mật khẩu, dò router</button></div>
+        </div>
+        <div id="studioPhase2" hidden>
+          <h3 id="studioScanTitle" tabindex="-1">Đang dò router qua dây mạng</h3>
+          <p id="studioScanStatus" class="callout" role="status"></p>
+          <p id="studioScanAdapters" class="hint"></p>
+          <ul id="studioFoundList"></ul>
+          <p class="hint">Ứng dụng tự dò lại mỗi 3 giây; router chưa có IP vẫn được tìm thấy. Nếu Windows Tường lửa hỏi, cho phép cả mạng Công cộng vì cáp cắm thẳng thường bị xếp vào loại này.</p>
+          <button class="btn btn-outline" id="studioScanBack" type="button">← Xem lại phần chuẩn bị</button>
+        </div>
         <div id="studioFound" hidden>
           <h3 id="studioFoundTitle"></h3>
+          <p id="studioFoundInfo" class="hint"></p>
           <ul id="studioFoundWarnings"></ul>
-          <p id="studioProbeStatus" role="status"></p>
+          <p id="studioLostStatus" class="stage-note" role="status"></p>
           <form id="studioFoundForm">
             <div class="studio-grid">
               <div class="field"><label for="studioFoundUser">Tài khoản RouterOS</label><input id="studioFoundUser" required maxlength="64" value="admin" autocomplete="off"></div>
               <div class="field"><label for="studioFoundPassword">Mật khẩu RouterOS</label><input id="studioFoundPassword" type="password" maxlength="128" autocomplete="off"></div>
             </div>
-            <p class="hint">Phiên MAC-Telnet không được mã hóa: chỉ dùng khi máy tính cắm thẳng vào router. Thao tác này chỉ đọc, không đổi cấu hình.</p>
-            <button class="btn btn-primary" type="submit" id="studioPrecheck">Kiểm tra router</button>
+            <p class="hint">Để trống nếu router chưa có mật khẩu, nhưng nên đặt mật khẩu trước khi cài. Đăng nhập chỉ đọc, chưa đổi gì trên router. Phiên MAC-Telnet không được mã hóa: chỉ dùng khi máy tính cắm thẳng vào router.</p>
+            <div class="btn-row">
+              <button class="btn btn-primary" type="submit" id="studioPrecheck">Đăng nhập</button>
+              <button class="btn btn-outline" id="studioFoundBack" type="button">← Dò router khác</button>
+            </div>
           </form>
-          <p id="studioPrecheckStatus" role="status"></p>
+          <p id="studioProbeStatus" class="hint" role="status"></p>
+          <p id="studioPrecheckStatus" class="stage-note" role="status"></p>
           <ul id="studioPrecheckResult"></ul>
           <div id="studioReset" hidden>
             <p class="hint">Sao lưu nếu cần giữ cấu hình cũ, rồi chạy lệnh sau trong Terminal của WinBox. Lệnh xóa toàn bộ cấu hình và khởi động lại router.</p>
-            <button class="btn btn-outline" id="studioResetCopy" type="button">Sao chép lệnh reset No Default Configuration</button>
-          </div>
-          <form id="studioLanForm" hidden>
-            <h3>Bước 1: LAN, DHCP và API-SSL</h3>
-            <div class="studio-grid">
-              <div class="field"><label for="studioLanGateway">IP gateway LAN</label><input id="studioLanGateway" required maxlength="18" placeholder="192.168.10.1/24" spellcheck="false"></div>
-              <div class="field"><label for="studioLanLease">Thời gian thuê DHCP</label><select id="studioLanLease"><option value="1h">1 giờ</option><option value="12h">12 giờ</option><option value="1d">1 ngày</option><option value="3d">3 ngày</option><option value="7d">7 ngày</option></select></div>
-              <div class="field"><label for="studioLanStart">DHCP từ địa chỉ</label><input id="studioLanStart" required maxlength="15" spellcheck="false"></div>
-              <div class="field"><label for="studioLanEnd">DHCP đến địa chỉ</label><input id="studioLanEnd" required maxlength="15" spellcheck="false"></div>
-            </div>
-            <fieldset><legend>Cổng LAN đưa vào bridge-LAN</legend><div id="studioLanPorts" class="port-grid"></div></fieldset>
-            <ul id="studioLanNotes"></ul>
-            <button class="btn btn-outline btn-small" id="studioLanUsePorts" type="button">Đưa danh sách cổng router vào dự án</button>
-            <p class="hint">Phải gồm cổng máy tính đang cắm. Ứng dụng đặt giờ router theo máy tính (giờ Việt Nam), tạo chứng chỉ ngay trên router và bật api-ssl chỉ cho dải LAN. Trong lúc cắm dây, máy tính có thể mất Internet qua Wi-Fi vì router chưa nối mạng. Chưa cắm dây WAN (Internet) sau Bước 1: router chưa có firewall.</p>
-            <button class="btn btn-primary" type="submit" id="studioLanApply">Cài LAN và API-SSL</button>
-          </form>
-          <div id="studioLanProgress" hidden>
-            <p id="studioLanStatus" role="status"></p>
             <div class="btn-row">
-              <button class="btn btn-primary" id="studioLanRetry" type="button" hidden>Thử lại</button>
-              <button class="btn btn-outline" id="studioLanCancel" type="button" hidden>Hủy chờ</button>
-              <button class="btn btn-outline" id="studioLanOpen" type="button" hidden>Mở quản trị qua API-SSL</button>
-              <button class="btn btn-primary" id="studioLanContinue" type="button" hidden>Tiếp tục nạp lên router (Bước 2–5)</button>
-            </div>
-            <div id="studioLanRecover" hidden>
-              <p class="hint">Để làm lại từ đầu, chạy lệnh sau trong Terminal của WinBox (kết nối theo địa chỉ MAC). Lệnh xóa toàn bộ cấu hình và khởi động lại router.</p>
-              <button class="btn btn-outline" id="studioLanReset" type="button">Sao chép lệnh reset No Default Configuration</button>
+              <button class="btn btn-outline" id="studioResetCopy" type="button">Sao chép lệnh reset No Default Configuration</button>
+              <button class="btn btn-primary" id="studioResetBack" type="button">Về bước chuẩn bị</button>
             </div>
           </div>
         </div>
+        <details id="studioResumeBox" hidden><summary>Router đã cài LAN trước đó</summary>
+        <form id="studioResume">
+          <p class="hint">Đăng nhập thẳng API-SSL bằng chứng chỉ CA đã lưu trên máy này. Mở đúng dự án của router trước. Mật khẩu không được lưu.</p>
+          <div class="studio-grid">
+            <div class="field"><label for="studioResumeRouter">Router đã lưu</label><select id="studioResumeRouter"></select></div>
+            <div class="field"><label for="studioResumeUser">Tài khoản</label><input id="studioResumeUser" required maxlength="64" autocomplete="off"></div>
+            <div class="field"><label for="studioResumePassword">Mật khẩu</label><input id="studioResumePassword" type="password" maxlength="128" autocomplete="off"></div>
+          </div>
+          <button class="btn btn-primary" id="studioResumeSubmit" type="submit">Đăng nhập và làm tiếp</button>
+          <p id="studioResumeStatus" class="stage-note" role="status"></p>
+        </form>
+        </details>
       </section>
       <section id="studioSetup" hidden>
         <h2>Nạp cấu hình lên router</h2>
@@ -108,24 +105,28 @@ window.MTDesktop = {
         <ul id="studioSetupState"></ul>
         <details id="studioSetupDetails" hidden><summary>Phần cứng và lưu ý</summary><ul id="studioSetupHardware"></ul></details>
         <div class="btn-row">
+          <button class="btn btn-primary btn-small" id="studioSetupWizard" type="button">Về trình hướng dẫn</button>
           <button class="btn btn-outline btn-small" id="studioSetupRefresh" type="button">Đọc lại trạng thái</button>
           <button class="btn btn-outline btn-small" id="studioSetupCleanup" type="button">Xóa tệp tạm trên router</button>
+          <button class="btn btn-outline btn-small" id="studioLanOpen" type="button">Mở quản trị qua API-SSL</button>
         </div>
         <h3>Bước 2: device-mode</h3>
         <p class="hint">Bật fetch và scheduler. RouterOS bắt buộc xác nhận tại chỗ: bấm nhanh rồi thả nút reset/mode, hoặc ngắt nguồn điện rồi cấp lại, trong vòng 5 phút. Tối đa 3 lần thử.</p>
         <button class="btn btn-primary" id="studioDeviceMode" type="button" disabled>Bật fetch và scheduler</button>
         <p id="studioDeviceModeHelp" class="callout warn" role="alert" hidden>Xác nhận ngay trên router: bấm nhanh rồi thả nút reset/mode (không giữ), hoặc rút nguồn rồi cắm lại. Đừng khởi động lại bằng lệnh vì sẽ hủy yêu cầu.</p>
+        <details id="studioSetupBulk"><summary>Nạp gộp một lượt (Bước 3 và 4)</summary>
+        <p class="hint">Cách thay thế cho việc nạp từng trang. Một router chỉ dùng một trong hai cách.</p>
         <h3>Bước 3: Hệ thống, WAN, NAT và Firewall</h3>
         <p class="hint">Dùng cấu hình WAN, DNS, NTP của dự án đang mở. Vẫn mở WinBox TCP 8291 từ mọi nguồn, kể cả WAN. Sau khi cài mới cắm dây Internet nếu chưa cắm.</p>
         <div class="field"><label for="studioBypass">PCC Bypass (tùy chọn): mỗi dòng gồm IP hoặc CIDR, khoảng trắng, số WAN ưu tiên</label><textarea id="studioBypass" rows="3" maxlength="8000" spellcheck="false" placeholder="192.168.10.50 2"></textarea></div>
-        <div class="btn-row">
-          <button class="btn btn-primary" id="studioStep3" type="button" disabled>Cài WAN và Firewall</button>
-          <button class="btn btn-outline" id="studioVerifyWan" type="button" disabled>Kiểm tra Internet từng WAN</button>
-        </div>
+        <button class="btn btn-primary" id="studioStep3" type="button" disabled>Cài WAN và Firewall</button>
         <h3>Bước 4: VLAN, PPPoE Server, QoS</h3>
         <p class="hint">Theo cấu hình của dự án đang mở. vlan-filtering bật sau cùng; cổng đang cắm máy tính phải giữ LAN untagged.</p>
         <button class="btn btn-primary" id="studioStep4" type="button" disabled>Cài VLAN, PPPoE, QoS</button>
-        <p class="callout" id="studioStep4Empty" hidden>Không cần làm bước này: dự án chưa bật VLAN, PPPoE Server hay QoS. Muốn dùng thì đóng hộp thoại, bật ở mục 04, 05 hoặc 07 bên trái rồi mở lại.</p>
+        <p class="callout" id="studioStep4Empty" hidden>Không cần làm bước này: dự án chưa bật VLAN, PPPoE Server hay QoS. Muốn dùng thì đóng hộp thoại, bật ở mục 04, 05 hoặc 06 bên trái rồi mở lại.</p>
+        </details>
+        <h3>Kiểm tra Internet</h3>
+        <button class="btn btn-outline" id="studioVerifyWan" type="button" disabled>Kiểm tra Internet từng WAN</button>
         <h3>Bước 5a: WireGuard quản trị từ xa (tùy chọn)</h3>
         <p class="hint">Khóa được tạo trên máy này và mã hóa bằng Windows. API-SSL vẫn vào được từ LAN, chỉ thêm IP của máy này trong VPN. Để trống endpoint thì dùng tên DNS MikroTik Cloud. Thử kết nối từ một mạng khác.</p>
         <div class="studio-grid">
@@ -306,8 +307,7 @@ window.MTDesktop = {
       byId('studioSetup').hidden = section !== 'setup';
       if (section !== 'discovery') {
         stopScan();
-        lanRun++;
-        lanAuth = undefined;
+        loginRun++;
       }
       if (!dialog.open) dialog.showModal();
     }
@@ -327,8 +327,8 @@ window.MTDesktop = {
         edit.textContent = 'Sửa cấu hình';
         edit.onclick = () => {
           if (!confirm('Mở dự án này sẽ thay nội dung đang chỉnh sửa. Tiếp tục?')) return;
+          // app.js mở ngay màn kết nối router trong chính hộp thoại này.
           loadProject(record.data);
-          dialog.close();
           toast('Đã mở dự án ' + record.data.meta.project);
         };
         const remove = document.createElement('button');
@@ -608,6 +608,13 @@ window.MTDesktop = {
     let scanSession = 0;
     let scanning = false;
     let telnetBusy = false;
+    // Chặng của màn kết nối: 1 chuẩn bị, 2 dò, 3 đăng nhập.
+    let phase = 1;
+    let loginRun = 0;
+    // Router vừa bị bỏ qua bằng "Dò router khác": không tự chọn lại chừng nào dây chưa đổi.
+    let skipped;
+    // Lần thử MAC-Telnet đang chạy; đăng nhập đợi nó xong để không mở hai phiên cùng lúc.
+    let probing = Promise.resolve();
 
     const line = (text, className) => {
       const item = document.createElement('li');
@@ -622,43 +629,105 @@ window.MTDesktop = {
     const discoveryOpen = () => dialog.open && !byId('studioDiscovery').hidden;
     function scheduleScan() {
       clearTimeout(scanTimer);
-      if (discoveryOpen() && byId('studioScanAuto').checked) scanTimer = setTimeout(scan, 3000);
+      if (discoveryOpen()) scanTimer = setTimeout(scan, 3000);
     }
     async function scan() {
       clearTimeout(scanTimer);
       if (scanning) return;
       scanning = true;
       const session = scanSession;
-      const button = byId('studioScan');
-      const status = byId('studioScanStatus');
-      button.disabled = true;
-      if (!found.size) status.textContent = 'Đang quét…';
       try {
         const result = await invoke('discover_routers');
         if (session !== scanSession) return;
         found = discovery.merge(found, result.routers, Date.now());
         const cards = result.adapters.map(card => card.name + (card.wired ? '' : ' (Wi-Fi)') + ': ' + (card.ip || 'đang chờ Windows cấp địa chỉ'));
         byId('studioScanAdapters').textContent = cards.length ? 'Card đang kết nối · ' + cards.join(' · ') : '';
-        const summary = !result.adapters.length
-          ? 'Chưa có card mạng nào được kết nối. Hãy cắm dây mạng.'
-          : found.size ? 'Tìm thấy ' + found.size + ' router.' : 'Chưa thấy router. Kiểm tra dây mạng và Windows Tường lửa.';
-        const text = [summary, ...result.warnings].join(' ');
-        if (status.textContent !== text) status.textContent = text;
-        renderFound();
+        showScan(result);
       } catch (error) {
-        if (session === scanSession) status.textContent = String(error);
+        if (session === scanSession) setText('studioScanStatus', 'Lần dò vừa rồi bị lỗi, đang dò lại. ' + String(error?.message || error));
       } finally {
         scanning = false;
-        button.disabled = false;
         // Màn hình vừa được mở lại trong lúc lượt cũ còn chạy thì quét ngay.
         if (session !== scanSession && discoveryOpen()) scan();
         else scheduleScan();
       }
     }
+    // Chỉ ghi khi chữ đổi để trình đọc màn hình không đọc lại mỗi 3 giây.
+    function setText(id, text) {
+      if (byId(id).textContent !== text) byId(id).textContent = text;
+    }
+    const sighting = router => discovery.key(router) + '|' + router.port;
+    function showScan(result) {
+      const routers = discovery.sorted(found);
+      const names = routers.map(router => router.identity || router.mac).join(', ');
+      setText('studioPrepareStatus', routers.length
+        ? 'Đang thấy ' + names + ' trên dây mạng. Làm xong các bước trên rồi bấm nút bên dưới.'
+        : 'Đang dò nền: chưa thấy router nào trên dây mạng.');
+      setText('studioScanStatus', [!result.adapters.length && !routers.length
+        ? 'Đang chờ cắm dây: chưa có card mạng nào được kết nối.'
+        : !routers.length ? 'Đang chờ router: chưa thấy trên dây mạng. Kiểm tra dây, nguồn router và Windows Tường lửa.'
+          : routers.length === 1 ? 'Tìm thấy ' + names + '. Bấm "Chọn" để đăng nhập.' : 'Tìm thấy ' + routers.length + ' router. Chọn đúng router cần cài.',
+      ...result.warnings].join(' '));
+      renderFound();
+      if (phase === 2) autoPick(routers);
+      if (phase === 3) followSelected(result);
+    }
+    // Đúng một router kết nối được thì sang đăng nhập luôn, trừ khi người dùng đang ở mục khác.
+    function autoPick(routers) {
+      const usable = routers.filter(discovery.canConnect);
+      if (skipped && !routers.some(router => sighting(router) === skipped)) skipped = undefined;
+      if (usable.length === 1 && sighting(usable[0]) !== skipped && !byId('studioResumeBox').open) selectRouter(usable[0]);
+    }
+    // Đang ở màn đăng nhập: báo khi mất router, cập nhật khi đổi cổng, không đụng tới ô nhập.
+    function followSelected(result) {
+      const entry = found.get(discovery.key(selected));
+      if (!entry || (!result.adapters.length && !result.routers.length)) {
+        setText('studioLostStatus', 'Mất tín hiệu router: kiểm tra dây mạng và nguồn. Ứng dụng vẫn đang dò.');
+        setText('studioProbeStatus', '');
+        return;
+      }
+      const moved = sighting(entry.router) !== sighting(selected);
+      const back = Boolean(byId('studioLostStatus').textContent);
+      selected = entry.router;
+      setText('studioLostStatus', '');
+      if (moved || back) {
+        renderSelected();
+        probe();
+      }
+    }
+    function setPhase(next) {
+      phase = next;
+      for (const number of [1, 2, 3]) {
+        const tab = byId('studioPhaseTab' + number);
+        tab.className = number === next ? 'active' : number < next ? 'done' : '';
+        if (number === next) tab.setAttribute('aria-current', 'step');
+        else tab.removeAttribute('aria-current');
+      }
+      byId('studioPhase1').hidden = next !== 1;
+      byId('studioPhase2').hidden = next !== 2;
+      byId('studioFound').hidden = next !== 3;
+      byId('studioResumeBox').hidden = next === 3 || !resumeList.length;
+      if (next !== 3) {
+        // Rời màn đăng nhập: bỏ kết quả đang chờ và mật khẩu đang gõ.
+        loginRun++;
+        selected = undefined;
+        listSignature = undefined;
+        byId('studioFoundPassword').value = '';
+      }
+    }
+    // Bắt đầu dò lại từ đầu: chỉ tin router thấy được từ lúc này, không dùng kết quả trước khi reset.
+    function startScan(next) {
+      stopScan();
+      found = new Map();
+      setPhase(next);
+      byId('studioFoundList').replaceChildren();
+      setText('studioScanStatus', 'Đang dò…');
+      scan();
+    }
     // Chỉ vẽ lại khi dữ liệu đổi để không mất vị trí bàn phím giữa các lượt quét.
     function renderFound() {
       const routers = discovery.sorted(found);
-      const signature = JSON.stringify([selected && discovery.key(selected), routers.map(router => ({...router, uptime: 0}))]);
+      const signature = JSON.stringify([routers.map(router => ({...router, uptime: 0}))]);
       if (signature === listSignature) return;
       listSignature = signature;
       byId('studioFoundList').replaceChildren(...routers.map(router => {
@@ -670,12 +739,15 @@ window.MTDesktop = {
         detail.textContent = ['MAC ' + router.mac, router.ip ? 'IP ' + router.ip : 'Chưa có IP',
           router.port ? 'Cổng router ' + router.port : '', 'Card ' + router.adapter].filter(Boolean).join(' · ');
         info.append(title, detail);
+        if (!discovery.canConnect(router)) {
+          const reason = document.createElement('small');
+          reason.textContent = router.wired ? 'Cần RouterOS từ 7.17: nâng cấp router trước.' : 'Chỉ thấy qua Wi-Fi: cần cắm dây mạng.';
+          info.append(reason);
+        }
         const choose = document.createElement('button');
         choose.type = 'button';
         choose.className = 'btn btn-outline btn-small';
-        const current = selected && discovery.key(selected) === discovery.key(router);
-        choose.textContent = current ? 'Đang chọn' : 'Chọn';
-        choose.setAttribute('aria-pressed', String(Boolean(current)));
+        choose.textContent = 'Chọn';
         choose.onclick = () => selectRouter(router);
         item.append(info, choose);
         return item;
@@ -683,119 +755,83 @@ window.MTDesktop = {
     }
     const selectionOf = router => ({mac: router.mac, adapterMac: router.adapterMac});
     const lanSetup = window.MTLanSetup;
-    // Mật khẩu chỉ giữ trong bộ nhớ khi đang cài LAN, xóa khi đóng hộp thoại hoặc xong.
-    let lanAuth;
-    let lanRun = 0;
-    let lanWaiting = false;
-    let lanResult;
-    // Yêu cầu do chính lần lan_apply này gửi; không có khi tiếp tục router đã cài.
-    let lanSent;
-    let lanPassword;
-    const lanSelection = () => selectionOf(selected);
-    const lanStatus = text => { byId('studioLanStatus').textContent = text; };
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-    function lanControls({waiting = false, retry = false, recover = false, open = false} = {}) {
-      lanWaiting = waiting;
-      byId('studioLanCancel').hidden = !waiting;
-      byId('studioLanRetry').hidden = !retry;
-      byId('studioLanRecover').hidden = !recover;
-      byId('studioLanOpen').hidden = !open;
-      byId('studioLanContinue').hidden = !open;
+    // Phiên MAC-Telnet sau khi đăng nhập, chỉ trong bộ nhớ: {router, auth, ports, hardware, sent}.
+    // Hết tác dụng khi ngắt kết nối, đổi dự án hoặc đã có phiên API-SSL.
+    let mac;
+    // Lượt cài LAN hiện trên trang: mode là sending, waiting, stopped (cho thử lại) hoặc idle.
+    let lanJob;
+    let lanRun = 0;
+    const lanBusy = () => ['sending', 'waiting'].includes(lanJob?.mode);
+    function lanSay(text, mode) {
+      lanJob = {text, mode};
+      drawStage();
     }
-    function resetLan() {
-      lanRun++;
-      lanAuth = undefined;
-      lanResult = undefined;
-      lanPassword = undefined;
-      lanSent = undefined;
-      resetSetup();
-      lanControls();
-      byId('studioLanForm').hidden = true;
-      byId('studioLanProgress').hidden = true;
-      byId('studioLanApply').disabled = false;
-      lanStatus('');
+    const macPorts = () => ({
+      ports: mac.ports, detected: lanSetup.detectedPorts(mac.ports, mac.hardware), connected: discovery.portName(mac.router.port)
+    });
+    // Dự án chưa ai sửa gì ngoài tên thì được đổi cổng mà không cần hỏi.
+    function pristine(project) {
+      const plain = ({meta, ...rest}) => JSON.stringify({...rest, model: meta.model, customPorts: meta.customPorts});
+      return plain(project) === plain(window.MTCore.defaultState());
     }
-    function showLanForm(routerPorts, hardware) {
-      routerHardware = {ports: routerPorts, hardware};
+    // Đưa danh sách cổng thật và WAN, LAN đề xuất vào dự án.
+    function adoptPorts(always) {
       const project = state();
-      const ppp = project.ppp.enabled
-        ? (project.ppp.mode === 'ports' ? project.ppp.ports : project.ppp.mode === 'port' ? [project.ppp.port] : [])
-        : [];
-      const detected = hardware?.ports?.length
-        ? hardware.ports
-        : routerPorts.map(name => ({name, defaultName: name, kind: lanSetup.kindOf(name)}));
+      const {ports, detected, connected} = macPorts();
+      const alloc = window.MTCore.getAlloc(project);
       const split = lanSetup.splitPorts(detected, {
-        wanPorts: project.wan.map(wan => wan.port), excluded: ppp,
-        selected: project.lan.portMode === 'custom' ? project.lan.selectedPorts : undefined,
-        connected: discovery.portName(selected.port)
+        wanPorts: alloc.wanPorts, excluded: alloc.dedicated, connected,
+        selected: project.lan.portMode === 'custom' ? project.lan.selectedPorts : undefined
       });
-      const chosen = split.lan;
-      suggestedWan = split.wan;
-      suggestedSfpWarning = lanSetup.sfpWarning(detected, split.lan);
-      shownPorts = detected;
-      byId('studioLanNotes').replaceChildren(...split.notes.map(note => line(note, 'callout warn')));
-      byId('studioLanUsePorts').textContent = split.changed
-        ? 'Dùng cổng router và WAN đề xuất cho dự án'
-        : 'Đưa danh sách cổng router vào dự án';
-      byId('studioLanApply').disabled = !split.hasLan || split.changed;
-      const network = window.MTCore.parseCIDR(project.lan.gateway);
-      const pool = window.MTCore.autoPool(network);
-      byId('studioLanGateway').value = project.lan.gateway;
-      byId('studioLanStart').value = project.lan.poolStart || pool.start;
-      byId('studioLanEnd').value = project.lan.poolEnd || pool.end;
-      byId('studioLanLease').value = project.lan.lease;
-      const wanPorts = split.wan;
-      byId('studioLanPorts').replaceChildren(...routerPorts.map(port => {
-        const label = document.createElement('label');
-        label.className = 'port-check';
-        const box = document.createElement('input');
-        box.type = 'checkbox';
-        box.value = port;
-        box.checked = chosen.includes(port);
-        box.disabled = wanPorts.includes(port);
-        const text = document.createElement('span');
-        text.textContent = port + (wanPorts.includes(port) ? ' (WAN)' : port === discovery.portName(selected.port) ? ' (đang cắm)' : '');
-        label.append(box, text);
-        return label;
-      }));
-      byId('studioLanForm').hidden = false;
+      const same = [...alloc.all].sort().join() === ports.filter(setup.validPort).sort().join();
+      if (same && !split.changed && !always) return;
+      const sfp = lanSetup.sfpWarning(detected, split.lan);
+      if (!pristine(project) && !confirm('Đổi dự án "' + project.meta.project + '" sang danh sách cổng của router?\nCổng: ' + ports.join(', ') +
+        '\nWAN: ' + split.wan.map(port => port || 'thiếu cổng').join(', ') + '\nLAN: ' + split.lan.join(', ') + (sfp ? '\n\n' + sfp : ''))) return;
+      setPorts?.(ports, split.wan);
+      // Cổng SFP không tự vào LAN: chuyển sang tự chọn khi đề xuất khác "tất cả cổng còn lại".
+      setLan({portMode: 'custom', selectedPorts: split.lan});
     }
-    let routerHardware;
-    let suggestedWan = [];
-    let suggestedSfpWarning = '';
-    let shownPorts = [];
-    byId('studioLanUsePorts').onclick = () => {
-      if (!routerHardware || lanWaiting) return;
-      if (suggestedWan.some(port => !port)) {
-        byId('studioPrecheckStatus').textContent = 'Router không đủ cổng cho ' + suggestedWan.length +
-          ' WAN của dự án: giảm số WAN trong trình cấu hình rồi bấm "Kiểm tra router" lại.';
+    function lanPlan() {
+      const project = state();
+      const pool = window.MTCore.autoPool(window.MTCore.parseCIDR(project.lan.gateway));
+      return lanSetup.pagePlan({
+        project, pool, lanPorts: window.MTCore.getAlloc(project).lanPorts, router: macPorts(), noPassword: !mac.auth.password,
+        errors: window.MTCore.validate(project).errors.filter(error => /^(IP LAN|LAN:)/.test(error))
+      });
+    }
+    async function applyLan() {
+      if (!mac || lanBusy()) return;
+      const {request, errors, notes} = lanPlan();
+      if (errors.length) return;
+      if (!confirm('Thay đổi cấu hình router ' + mac.router.mac + '?\n\nIP gateway ' + request.gateway +
+        '\nDHCP ' + request.poolStart + ' – ' + request.poolEnd + '\nCổng LAN: ' + request.ports.join(', ') +
+        (notes.length ? '\n\n' + notes.join('\n') : '') +
+        '\n\nKết nối có thể gián đoạn trong lúc cài.')) return;
+      const run = ++lanRun;
+      const mine = mac;
+      lanSay('Đang kiểm tra lại router và máy tính, rồi gửi script…', 'sending');
+      try {
+        await invoke('lan_apply', {selection: selectionOf(mine.router), ...mine.auth, request, confirmed: true});
+      } catch (error) {
+        if (run === lanRun) lanSay(String(error?.message || error), 'idle');
         return;
       }
-      if (!confirm('Đổi dự án sang danh sách cổng đọc từ router?\nWAN: ' + suggestedWan.join(', ') +
-        '\nSau đó vẫn đổi được cổng trong trình cấu hình.' +
-        (suggestedSfpWarning ? '\n\n' + suggestedSfpWarning : ''))) return;
-      setPorts?.(routerHardware.ports, suggestedWan);
-      showLanForm(routerHardware.ports, routerHardware.hardware);
-    };
-    // Gateway đổi thì gợi ý lại dải DHCP cùng subnet.
-    byId('studioLanGateway').onchange = () => {
-      const pool = window.MTCore.autoPool(window.MTCore.parseCIDR(byId('studioLanGateway').value));
-      if (!pool.start) return;
-      byId('studioLanStart').value = pool.start;
-      byId('studioLanEnd').value = pool.end;
-    };
-
+      if (run !== lanRun) return;
+      mine.sent = request;
+      return watchLan();
+    }
+    // Theo dõi script trên router, xin IP mới rồi xác minh API-SSL. Đổi `lanRun` là bỏ lượt này.
     async function watchLan() {
+      const mine = mac;
+      if (!mine) return;
       const run = ++lanRun;
-      const auth = lanAuth;
-      const selection = lanSelection();
-      if (!auth) return;
-      byId('studioLanForm').hidden = true;
-      byId('studioLanProgress').hidden = false;
-      lanControls({waiting: true});
+      const {auth} = mine;
+      const selection = selectionOf(mine.router);
       let memory = lanSetup.begin(Date.now());
       let gateway;
-      lanStatus('Đang đọc trạng thái router…');
+      lanSay('Đang đọc trạng thái router…', 'waiting');
       while (run === lanRun) {
         let status = null;
         try { status = await invoke('lan_status', {selection, ...auth}); }
@@ -803,12 +839,13 @@ window.MTDesktop = {
         if (run !== lanRun) return;
         const step = lanSetup.watch(memory, status, Date.now());
         memory = step.memory;
-        lanStatus(step.text);
         if (step.view === 'done') { gateway = status.gateway; break; }
         if (step.view !== 'wait') {
-          lanControls({retry: true, recover: true});
+          // Router chưa đổi gì thì nạp lại được ngay; còn lại cho thử đọc lại hoặc reset.
+          lanSay(step.text, step.view === 'nothing' ? 'idle' : 'stopped');
           return;
         }
+        lanSay(step.text, 'waiting');
         await pause(3000);
       }
       if (run !== lanRun) return;
@@ -817,72 +854,49 @@ window.MTDesktop = {
       for (let attempt = 0; run === lanRun; attempt++) {
         try {
           if (attempt % 4 === 0) {
-            lanStatus('Đang xin địa chỉ IP mới cho card mạng…');
+            lanSay('Đang xin địa chỉ IP mới cho card mạng…', 'waiting');
             const renew = await invoke('lan_renew', {selection, gateway});
             if (run !== lanRun) return;
             note = lanSetup.renewMessage(renew.outcome);
-            lanStatus(note);
+            lanSay(note, 'waiting');
           }
           const verified = await invoke('lan_verify', {selection, ...auth});
           if (run !== lanRun) return;
-          lanResult = {...verified, username: auth.username};
-          lanPassword = auth.password;
-          rememberRouter(lanResult);
-          lanAuth = undefined;
-          setLan(lanSetup.projectPatch(verified.gateway, lanSent));
-          lanControls({open: true});
-          lanStatus(lanSetup.doneMessage(verified));
-          return;
+          rememberRouter({...verified, username: auth.username});
+          return finishLan(verified, mine);
         } catch (error) {
           if (run !== lanRun) return;
-          lanStatus([note, String(error)].filter(Boolean).join(' '));
+          lanSay([note, String(error?.message || error)].filter(Boolean).join(' '), 'waiting');
         }
         if (Date.now() > deadline) {
-          lanControls({retry: true});
+          lanSay(lanJob.text, 'stopped');
           return;
         }
         await pause(4000);
       }
     }
-    byId('studioLanForm').onsubmit = async event => {
-      event.preventDefault();
-      if (lanWaiting || !selected || !lanAuth) return;
-      const val = id => byId(id).value.trim();
-      const request = {
-        gateway: val('studioLanGateway'), poolStart: val('studioLanStart'), poolEnd: val('studioLanEnd'),
-        lease: val('studioLanLease'), wanPorts: state().wan.map(wan => wan.port),
-        ports: Array.from(byId('studioLanPorts').querySelectorAll('input:checked'), box => box.value)
-      };
-      const sfp = lanSetup.sfpWarning(shownPorts, request.ports);
-      if (!confirm('Thay đổi cấu hình router ' + selected.mac + '?\n\nIP gateway ' + request.gateway +
-        '\nDHCP ' + request.poolStart + ' – ' + request.poolEnd + '\nCổng LAN: ' + request.ports.join(', ') +
-        (sfp ? '\n\n' + sfp : '') +
-        '\n\nKết nối có thể gián đoạn trong lúc cài.')) return;
-      const submit = byId('studioLanApply');
-      const run = ++lanRun;
-      submit.disabled = true;
-      byId('studioLanProgress').hidden = false;
-      lanControls();
-      // Chặn chọn router khác và bấm lại trong lúc đang gửi.
-      lanWaiting = true;
-      lanStatus('Đang kiểm tra lại router và máy tính, rồi gửi script…');
-      try {
-        await invoke('lan_apply', {selection: lanSelection(), ...lanAuth, request, confirmed: true});
-        if (run === lanRun) { lanSent = request; watchLan(); }
-      } catch (error) {
-        if (run !== lanRun) return;
-        lanWaiting = false;
-        lanStatus(String(error));
-      } finally {
-        submit.disabled = false;
+    // LAN xong: đổi sang phiên API-SSL, đọc router rồi sang trang cần làm tiếp.
+    async function finishLan(verified, {auth, sent}) {
+      const next = {gateway: verified.gateway, username: auth.username, password: auth.password, caPem: verified.caPem};
+      mac = undefined;
+      lanJob = undefined;
+      const reading = connectSession(next);
+      setLan(lanSetup.projectPatch(verified.gateway, sent));
+      await reading;
+      if (session?.auth !== next) return;
+      if (currentPage?.() === 2) openWizard();
+      sayStage(currentPage?.(), lanSetup.doneMessage(verified));
+    }
+    // Tới trang kế tiếp theo trạng thái router. Chưa đọc được thì sang trang ngay sau LAN.
+    function openWizard() {
+      const router = session?.router;
+      const project = state();
+      if (router?.step1Done && pristine({...project, lan: window.MTCore.defaultState().lan})) {
+        const ports = setup.wanPorts(project, router);
+        if (ports.every(Boolean)) setPorts?.(router.ports, ports);
       }
-    };
-    byId('studioLanRetry').onclick = () => watchLan();
-    byId('studioLanCancel').onclick = () => {
-      lanRun++;
-      lanControls({retry: true, recover: true});
-      lanStatus('Đã hủy chờ. Router vẫn tiếp tục chạy phần đã gửi; bấm "Thử lại" để đọc trạng thái.');
-    };
+      openPage?.(setup.nextPage(router || {step1Done: true}, state()));
+    }
     // Để mở lại ứng dụng vẫn vào được: chỉ lưu IP gateway, tài khoản và CA công khai.
     const routerKey = 'studio-setup-v1';
     const savedRouters = () => {
@@ -905,7 +919,6 @@ window.MTDesktop = {
     const pickedRouter = () => resumeList[Number(byId('studioResumeRouter').value) || 0];
     function renderResume() {
       resumeList = savedRouters();
-      byId('studioResume').hidden = !resumeList.length;
       byId('studioResumeRouter').replaceChildren(...resumeList.map((item, index) => {
         const option = document.createElement('option');
         option.value = String(index);
@@ -917,22 +930,35 @@ window.MTDesktop = {
       byId('studioResumePassword').value = '';
     }
     byId('studioResumeRouter').onchange = () => { byId('studioResumeUser').value = pickedRouter()?.username || ''; };
-    byId('studioResume').onsubmit = event => {
+    byId('studioResume').onsubmit = async event => {
       event.preventDefault();
       const saved = pickedRouter();
-      if (!saved || lanWaiting || telnetBusy) return;
-      const password = byId('studioResumePassword').value;
+      if (!saved || telnetBusy) return;
+      const auth = {gateway: saved.gateway, username: byId('studioResumeUser').value.trim(), password: byId('studioResumePassword').value, caPem: saved.caPem};
       byId('studioResumePassword').value = '';
-      resetLan();
-      openSetup({gateway: saved.gateway, username: byId('studioResumeUser').value.trim(), caPem: saved.caPem}, password);
-    };
-    byId('studioLanReset').onclick = () => copyScript('/system reset-configuration no-defaults=yes\n');
-    byId('studioLanContinue').onclick = () => {
-      if (lanResult && lanPassword !== undefined) openSetup(lanResult, lanPassword);
+      const run = ++loginRun;
+      setTelnetBusy(true);
+      setText('studioResumeStatus', 'Đang đăng nhập API-SSL…');
+      try {
+        const router = await invoke('setup_state', {auth});
+        if (run !== loginRun) return;
+        if (!router.step1Done) {
+          setText('studioResumeStatus', 'Router này chưa cài LAN bằng ứng dụng. Làm từ phần chuẩn bị ở trên.');
+          return;
+        }
+        forget();
+        session = {auth, router};
+        dialog.close();
+        openWizard();
+      } catch (error) {
+        if (run === loginRun) setText('studioResumeStatus', String(error?.message || error));
+      } finally {
+        setTelnetBusy(false);
+      }
     };
     byId('studioLanOpen').onclick = () => {
-      if (!lanResult) return;
-      const result = lanResult;
+      if (!setupAuth) return;
+      const result = setupAuth;
       setManaged(undefined);
       byId('studioRouterForm').reset();
       byId('studioTls').onchange();
@@ -942,7 +968,8 @@ window.MTDesktop = {
       byId('studioRouterTitle').textContent = 'Kết nối RouterOS';
       show('router');
     };
-    // Bước 2–4 qua API-SSL. Mật khẩu chỉ giữ trong bộ nhớ, xóa khi đóng hộp thoại.
+    // Bước 2–5 qua API-SSL trong hộp thoại. Phiên của hộp thoại xóa khi đóng; phiên nạp theo
+    // trang (`session`) giữ trong bộ nhớ tới khi ngắt kết nối hoặc đổi dự án.
     const setup = window.MTSetup;
     let setupAuth;
     let setupRouter;
@@ -1016,6 +1043,10 @@ window.MTDesktop = {
         const router = await invoke('setup_state', {auth});
         if (!current()) return;
         setupRouter = router;
+        if (session?.auth === auth && !stageBusy) {
+          session.router = router;
+          drawStage();
+        }
       } catch (error) {
         if (!current()) return;
         message = [message, String(error)].filter(Boolean).join(' ');
@@ -1026,9 +1057,9 @@ window.MTDesktop = {
       renderSetup();
     }
     const refreshSetup = () => setupTask('Đang đọc trạng thái router…', async () => '');
-    function openSetup(result, password) {
+    function openSetup(auth) {
       resetSetup();
-      setupAuth = {gateway: result.gateway, username: result.username, password, caPem: result.caPem};
+      setupAuth = auth;
       byId('studioBypass').value = state().bypass || '';
       byId('studioVpnEndpoint').value = '';
       byId('studioVpnRouterIp').value = nextTunnelAddress();
@@ -1044,8 +1075,12 @@ window.MTDesktop = {
     byId('studioBypass').onchange = () => setBypass?.(byId('studioBypass').value);
     byId('studioSetupRefresh').onclick = refreshSetup;
     byId('studioSetupCleanup').onclick = () => {
-      if (!confirm('Xóa tệp tạm của ứng dụng trên router? Chỉ làm khi không còn lượt cài nào đang chạy.')) return;
-      return setupTask('Đang xóa tệp tạm…', async auth => 'Đã xóa ' + await invoke('setup_cleanup', {auth}) + ' tệp tạm.');
+      // Backend từ chối xóa khi có bước đang chạy, trừ khi người dùng xác nhận dấu đó bị kẹt.
+      const running = setupRouter ? setup.runningModule(setupRouter) : '';
+      if (!confirm(running
+        ? 'Router vẫn báo đang chạy ' + running + '. Xóa tệp lúc này sẽ làm hỏng lượt cài nếu nó còn chạy thật.\n\nChỉ tiếp tục khi đã đợi vài phút và trạng thái không đổi. Vẫn xóa?'
+        : 'Xóa tệp tạm của ứng dụng trên router?')) return;
+      return setupTask('Đang xóa tệp tạm…', async auth => 'Đã xóa ' + await invoke('setup_cleanup', {auth, force: Boolean(running)}) + ' tệp tạm.');
     };
     byId('studioDeviceMode').onclick = () => {
       if (!confirm('Gửi lệnh bật fetch và scheduler? Sau đó bạn phải xác nhận tại router trong 5 phút và router sẽ khởi động lại.')) return;
@@ -1072,6 +1107,34 @@ window.MTDesktop = {
         return 'Chưa được xác nhận trong thời hạn. Đọc lại trạng thái rồi thử lại (tối đa 3 lần).';
       });
     };
+    // Gửi các phần và báo tiến trình đọc được từ router trong lúc chờ.
+    async function sendParts(auth, step, parts, name, read, report, current) {
+      let done = false;
+      const progress = (async () => {
+        while (!done && current()) {
+          await pause(3000);
+          if (done || !current()) return;
+          try {
+            const router = await invoke('setup_state', {auth});
+            if (!done && current()) report(name + ': ' + setup.progressText(read(router)));
+          } catch { /* Đường quản trị có thể gián đoạn trong lúc cài. */ }
+        }
+      })();
+      progress.catch(() => {});
+      try {
+        await invoke('setup_apply', {auth, step, parts, confirmed: true});
+      } finally {
+        done = true;
+      }
+    }
+    const wanSummary = project => project.wan.map((item, i) => 'WAN ' + (i + 1) + ' ' + item.port + ' (' + item.type + ')').join(', ');
+    function confirmApply(where, project, router, step, result) {
+      const warnings = [...result.warnings, ...setup.portWarnings(router), ...setup.loadWarnings(router.hardware, project, step)];
+      return confirm('Thay đổi cấu hình router ở ' + where + '?\n\n' +
+        ([3, 32].includes(step) ? wanSummary(project) + '\n' : '') + 'Các phần: ' + result.parts.map(part => part.title).join(', ') +
+        (warnings.length ? '\n\n' + warnings.join('\n') : '') +
+        '\n\nLỗi giữa chừng thì các phần trước vẫn được áp dụng.');
+    }
     function runStep(step) {
       if (!setupRouter || setupBusy) return;
       const project = setup.projectFor({...state(), bypass: byId('studioBypass').value}, setupRouter);
@@ -1080,41 +1143,274 @@ window.MTDesktop = {
         setupStatus(result.errors.join(' '));
         return;
       }
-      const warnings = [...result.warnings, ...setup.portWarnings(setupRouter),
-        ...setup.loadWarnings(setupRouter.hardware, project, step)];
-      const wan = project.wan.map((item, i) => 'WAN ' + (i + 1) + ' ' + item.port + ' (' + item.type + ')').join(', ');
-      if (!confirm('Thay đổi cấu hình router ở Bước ' + step + '?\n\n' +
-        (step === 3 ? wan + '\n' : '') + 'Các phần: ' + result.parts.map(part => part.title).join(', ') +
-        (warnings.length ? '\n\n' + warnings.join('\n') : '') +
-        '\n\nLỗi giữa chừng thì các phần trước vẫn được áp dụng.')) return;
+      if (!confirmApply('Bước ' + step, project, setupRouter, step, result)) return;
       setBypass?.(byId('studioBypass').value);
       return setupTask('Đang kiểm tra điều kiện và gửi Bước ' + step + '…', async (auth, current) => {
-        let done = false;
-        const progress = (async () => {
-          while (!done && current()) {
-            await pause(3000);
-            if (done || !current()) return;
-            try {
-              const router = await invoke('setup_state', {auth});
-              if (!done && current()) setupStatus('Bước ' + step + ': ' + setup.progressText(router['step' + step]));
-            } catch { /* Đường quản trị có thể gián đoạn trong lúc cài. */ }
-          }
-        })();
-        progress.catch(() => {});
-        try {
-          await invoke('setup_apply', {auth, step, parts: result.parts, confirmed: true});
-        } finally {
-          done = true;
-        }
+        await sendParts(auth, step, result.parts, 'Bước ' + step, router => router['step' + step], setupStatus, current);
         return step === 3
           ? 'Đã nạp Bước 3. Cắm dây Internet rồi bấm "Kiểm tra Internet từng WAN".'
           : 'Đã nạp Bước 4.';
       });
     }
+
+    // Nạp theo từng trang của trình hướng dẫn. Mật khẩu router chỉ nằm trong `session`.
+    const VERIFY_TRIES = 6;
+    const VERIFY_MS = 5000;
+    let session;
+    let stageRun = 0;
+    let stageBusy = false;
+    // Thông báo của lần thao tác gần nhất, chỉ hiện ở trang đã bấm.
+    let stageNote;
+    let stageDom;
+    const stageProject = router => setup.projectFor(state(), router);
+    function forget() {
+      session = undefined;
+      mac = undefined;
+      lanJob = undefined;
+      lanRun++;
+      stageRun++;
+      stageBusy = false;
+      stageNote = undefined;
+      drawStage();
+    }
+    // Dựng khung một lần cho mỗi lần app.js vẽ lại trang; sau đó chỉ đổi chữ và trạng thái nút.
+    function buildStage(host) {
+      const make = (tag, className, text) => {
+        const item = document.createElement(tag);
+        item.className = className;
+        if (text) item.textContent = text;
+        return item;
+      };
+      const action = (text, className, run) => {
+        const item = make('button', 'btn ' + className, text);
+        item.type = 'button';
+        item.onclick = run;
+        return item;
+      };
+      const title = make('h2', 'section-title', 'Nạp vào router');
+      title.id = 'stageTitle';
+      const dom = {host, title, link: make('p', 'hint'), text: make('p', 'callout'), note: make('p', 'stage-note'),
+        notes: make('ul', 'stage-list'), recover: make('p', 'hint', 'Để làm lại từ đầu, chạy lệnh reset trong Terminal của WinBox (kết nối theo địa chỉ MAC). Lệnh xóa toàn bộ cấu hình và khởi động lại router.'),
+        main: action('', 'btn-primary', runStage), row: make('div', 'btn-row'), code: make('pre', 'codeblock')};
+      dom.main.id = 'stageMain';
+      dom.note.id = 'stageNote';
+      dom.note.setAttribute('role', 'status');
+      dom.cancel = action('Hủy chờ', 'btn-outline', cancelLan);
+      dom.reset = action('Sao chép lệnh reset No Default Configuration', 'btn-outline', copyReset);
+      dom.dialog = action('Device-mode, VPN, NetWatch…', 'btn-outline', () => openSetup(session.auth));
+      dom.dialog.id = 'stageDialog';
+      dom.ports = action('Dùng cổng thật của router', 'btn-outline', usePorts);
+      dom.preview = action('Xem lệnh sẽ nạp', 'btn-outline', previewStage);
+      dom.refresh = action('Đọc lại trạng thái', 'btn-outline', readStage);
+      dom.disconnect = action('Ngắt kết nối', 'btn-outline', () => {
+        const running = Boolean(mac) && lanBusy();
+        forget();
+        if (running) toast('Đã ngắt. Router vẫn chạy tiếp phần LAN đã gửi; kết nối lại để đọc trạng thái.');
+      });
+      dom.disconnect.id = 'stageDisconnect';
+      dom.code.hidden = true;
+      dom.row.append(dom.main, dom.cancel, dom.reset, dom.ports, dom.preview, dom.refresh, dom.dialog, dom.disconnect);
+      host.replaceChildren(dom.title, dom.link, dom.text, dom.notes, dom.note, dom.recover, dom.row, dom.code);
+      return dom;
+    }
+    function stageNow() {
+      const page = currentPage?.();
+      if (page === undefined || page === null) return undefined;
+      const project = state();
+      if (mac) return {page, project, ...setup.macView({page, job: lanJob, plan: page === 2 ? lanPlan() : undefined})};
+      return {page, project, ...setup.stageView({page, project, router: session?.router, connected: Boolean(session),
+        ports: window.MTCore.ports(project)})};
+    }
+    function drawStage() {
+      const view = stageNow();
+      const host = view && byId('stagePanel');
+      if (!host) return;
+      if (stageDom?.host !== host) stageDom = buildStage(host);
+      const dom = stageDom;
+      const router = session?.router;
+      dom.link.textContent = session
+        ? 'Đang kết nối ' + [router?.identity, session.auth.gateway, router && 'RouterOS ' + router.version].filter(Boolean).join(' · ')
+        : mac ? 'Đã đăng nhập ' + [mac.router.identity, mac.router.mac, 'cổng ' + discovery.portName(mac.router.port), 'RouterOS ' + mac.router.version].filter(Boolean).join(' · ')
+          : 'Chưa kết nối router';
+      dom.text.textContent = stageBusy && stageNote && stageNote.page !== view.page
+        ? 'Đang làm việc với router ở trang ' + setup.pageName(stageNote.page) + '…' : view.text;
+      dom.text.className = 'callout' + (['error', 'unverified', 'deviceMode', 'conflict', 'stopped'].includes(view.state) || view.ports ? ' warn' : '');
+      // Kết quả ping gần nhất của từng WAN còn hiện khi rời trang rồi quay lại.
+      dom.note.textContent = (stageNote?.page === view.page && stageNote.text) || (view.state === 'unverified' && session.checks) || '';
+      dom.notes.replaceChildren(...(view.notes || []).map(text => line(text)));
+      dom.notes.hidden = !view.notes?.length;
+      dom.cancel.hidden = !view.cancel;
+      dom.recover.hidden = !view.recover;
+      dom.reset.hidden = !view.recover;
+      dom.dialog.hidden = !session?.router?.step1Done || ['deviceMode', 'dialog'].includes(view.main?.action);
+      dom.main.hidden = !view.main;
+      dom.main.textContent = view.main?.label || '';
+      dom.ports.hidden = !view.ports;
+      dom.preview.hidden = !view.preview;
+      dom.refresh.hidden = !session || view.main?.action === 'refresh';
+      dom.disconnect.hidden = !session && !mac;
+      for (const item of [dom.main, dom.ports, dom.refresh, dom.dialog, dom.disconnect]) item.disabled = stageBusy;
+    }
+    // app.js vẽ lại trang: thông báo cũ không còn đúng với thông số mới.
+    function renderStage() {
+      if (!stageBusy) stageNote = undefined;
+      drawStage();
+    }
+    function sayStage(page, text) {
+      stageNote = {page, text};
+      drawStage();
+    }
+    // Khóa nút, bỏ kết quả đến muộn (đã ngắt hoặc đổi dự án), luôn đọc lại trạng thái thật.
+    // Trả về true khi thao tác và lần đọc lại đều thành công.
+    async function stageTask(page, text, task) {
+      const mine = session;
+      if (!mine || stageBusy) return false;
+      const run = ++stageRun;
+      const current = () => run === stageRun && session === mine;
+      const report = message => { if (current()) sayStage(page, message); };
+      stageBusy = true;
+      report(text);
+      let message = '';
+      let ok = true;
+      try {
+        message = await task(mine.auth, current, report);
+      } catch (error) {
+        ok = false;
+        message = String(error?.message || error);
+      }
+      if (!current()) return false;
+      try {
+        const router = await invoke('setup_state', {auth: mine.auth});
+        if (!current()) return false;
+        mine.router = router;
+      } catch (error) {
+        if (!current()) return false;
+        ok = false;
+        mine.router = undefined;
+        message = [message, String(error?.message || error)].filter(Boolean).join(' ');
+      }
+      stageBusy = false;
+      sayStage(page, message || '');
+      return ok;
+    }
+    const readStage = () => stageTask(currentPage?.(), 'Đang đọc trạng thái router…', async () => '');
+    function connectSession(auth) {
+      stageRun++;
+      stageBusy = false;
+      session = {auth, router: undefined};
+      return readStage();
+    }
+    // PPPoE quay số và DHCP mất vài giây: thử lại trước khi kết luận.
+    async function verifyWans(auth, current, report) {
+      let text = '';
+      for (let attempt = 1; attempt <= VERIFY_TRIES && current(); attempt++) {
+        report('Đang ping 8.8.8.8 qua từng WAN (lần ' + attempt + '/' + VERIFY_TRIES + ')… ' + text);
+        try {
+          const checks = await invoke('setup_verify', {auth});
+          text = setup.checkText(checks);
+          if (current()) session.checks = text;
+          if (checks.length && checks.every(check => check.ok)) return text;
+        } catch (error) {
+          text = String(error?.message || error);
+        }
+        if (attempt < VERIFY_TRIES && current()) await pause(VERIFY_MS);
+      }
+      return 'Đã nạp WAN nhưng chưa phải mọi đường đều có Internet. ' + text;
+    }
+    async function finishStage(page, ok) {
+      if (ok && setup.pageDone(session?.router, page)) leavePage?.(page);
+    }
+    async function applyStage(page) {
+      const router = session?.router;
+      if (!router || stageBusy) return;
+      const {step} = setup.STAGES[page];
+      const name = 'trang ' + setup.pageName(page);
+      const project = stageProject(router);
+      const result = window.MTCore.stageScripts(project, step);
+      if (result.errors.length) {
+        sayStage(page, 'Chưa nạp được: ' + result.errors.join(' '));
+        return;
+      }
+      if (!confirmApply(name, project, router, step, result)) return;
+      const ok = await stageTask(page, 'Đang kiểm tra điều kiện và gửi cấu hình…', async (auth, current, report) => {
+        await sendParts(auth, step, result.parts, 'Đang nạp', seen => seen.stages?.[setup.STAGES[page].key] || {state: 'none'}, report, current);
+        if (page !== 1) return 'Đã nạp ' + name + '.';
+        return verifyWans(auth, current, report);
+      });
+      return finishStage(page, ok);
+    }
+    async function verifyStage(page) {
+      return finishStage(page, await stageTask(page, 'Đang kiểm tra Internet…', verifyWans));
+    }
+    function cancelLan() {
+      lanRun++;
+      lanSay('Đã hủy chờ. Router vẫn tiếp tục chạy phần đã gửi; bấm "Thử lại" để đọc trạng thái.', 'stopped');
+    }
+    function usePorts() {
+      if (mac) {
+        if (!lanBusy()) adoptPorts(true);
+        return;
+      }
+      const router = session?.router;
+      if (!router || stageBusy) return;
+      const ports = setup.wanPorts(state(), router);
+      if (ports.some(port => !port)) {
+        sayStage(currentPage(), 'Router không còn đủ cổng ngoài bridge-LAN cho ' + ports.length + ' WAN. Giảm số WAN, hoặc reset rồi cài lại LAN với ít cổng hơn.');
+        return;
+      }
+      if (!confirm('Đổi dự án sang danh sách cổng của router?\nCổng: ' + router.ports.join(', ') + '\nWAN: ' + ports.join(', '))) return;
+      setPorts?.(router.ports, ports);
+    }
+    function previewStage() {
+      const {code, preview} = stageDom;
+      if (!code.hidden) return hidePreview();
+      const router = session?.router;
+      const result = window.MTCore.stageScripts(router ? stageProject(router) : state(), setup.STAGES[currentPage()].step);
+      code.textContent = result.errors.length ? 'Chưa sinh được lệnh:\n' + result.errors.join('\n')
+        : redact(result.parts.map(part => '# ' + part.title + '\n' + part.script.replaceAll('\r\n', '\n')).join('\n'));
+      code.hidden = false;
+      preview.textContent = 'Ẩn lệnh';
+    }
+    function hidePreview() {
+      if (!stageDom) return;
+      stageDom.code.hidden = true;
+      stageDom.code.textContent = '';
+      stageDom.preview.textContent = 'Xem lệnh sẽ nạp';
+    }
+    function openSetupFromStage() {
+      openSetup(session.auth);
+    }
+    function runStage() {
+      const view = stageNow();
+      if (stageBusy || !view?.main) return;
+      return {
+        connect: () => openConnect(true),
+        lanApply: applyLan,
+        lanRetry: watchLan,
+        refresh: readStage,
+        deviceMode: () => { openSetupFromStage(); byId('studioDeviceMode').scrollIntoView?.({block: 'center'}); },
+        dialog: openSetupFromStage,
+        apply: () => applyStage(view.page),
+        verify: () => verifyStage(view.page),
+        page: () => openPage?.(view.main.page),
+        next: () => leavePage?.(view.page)
+      }[view.main.action]();
+    }
+    // Đóng hộp thoại nạp rồi tới trang cần làm tiếp.
+    byId('studioSetupWizard').onclick = () => {
+      dialog.close();
+      openWizard();
+      if (session && !session.router) return readStage();
+    };
+
     byId('studioStep3').onclick = () => runStep(3);
     byId('studioStep4').onclick = () => runStep(4);
     byId('studioVerifyWan').onclick = () => setupTask('Đang ping 8.8.8.8 qua từng WAN…',
-      async auth => setup.checkText(await invoke('setup_verify', {auth})));
+      async auth => {
+        const text = setup.checkText(await invoke('setup_verify', {auth}));
+        if (session?.auth === auth) session.checks = text;
+        return text;
+      });
     byId('studioSetupVpn').onclick = () => {
       if (setupBusy) return;
       const snapshot = projectSnapshot();
@@ -1195,112 +1491,137 @@ window.MTDesktop = {
     function setTelnetBusy(busy) {
       telnetBusy = busy;
       byId('studioPrecheck').disabled = busy || !selected || !discovery.canConnect(selected);
+      byId('studioResumeSubmit').disabled = busy;
     }
-    async function selectRouter(router) {
-      if (telnetBusy || lanWaiting) return;
-      resetLan();
-      selected = router;
-      renderFound();
-      byId('studioFound').hidden = false;
-      byId('studioFoundTitle').textContent = (router.identity || 'Router') + ' · ' + router.mac;
+    function renderSelected() {
+      const router = selected;
+      byId('studioFoundTitle').textContent = router.identity || 'Router chưa đặt tên';
+      byId('studioFoundInfo').textContent = [router.board, 'RouterOS ' + router.version, 'MAC ' + router.mac,
+        router.port ? 'máy tính đang cắm vào cổng ' + discovery.portName(router.port) : ''].filter(Boolean).join(' · ');
       const wanPorts = state().wan.map(wan => wan.port);
       byId('studioFoundWarnings').replaceChildren(...discovery.warnings(router, wanPorts)
         .map(warning => line(warning.text, 'callout ' + (warning.level === 'danger' ? 'danger' : 'warn'))));
+      setTelnetBusy(telnetBusy);
+    }
+    // Thử mở cổng MAC-Telnet, không khóa ô nhập. Các lần thử nối đuôi nhau, chỉ hiện lần cuối.
+    function probe() {
+      const router = selected;
+      const run = loginRun;
+      if (!discovery.canConnect(router)) { setText('studioProbeStatus', ''); return; }
+      const show = text => { if (run === loginRun && selected && sighting(selected) === sighting(router)) setText('studioProbeStatus', text); };
+      show('Đang thử mở MAC-Telnet qua cổng này…');
+      probing = probing.then(async () => {
+        if (run !== loginRun) return;
+        try {
+          await invoke('router_probe', {selection: selectionOf(router)});
+          show('Cổng này cho phép quản trị qua MAC-Telnet.');
+        } catch (error) {
+          show('Không mở được MAC-Telnet. Có thể đang cắm vào cổng WAN bị chặn: hãy chuyển sang cổng LAN. ' + String(error?.message || error));
+        }
+      });
+    }
+    function selectRouter(router) {
+      if (phase === 3) return;
+      setPhase(3);
+      selected = router;
       byId('studioFoundForm').reset();
-      byId('studioPrecheckStatus').textContent = '';
+      for (const id of ['studioLostStatus', 'studioPrecheckStatus']) setText(id, '');
       byId('studioPrecheckResult').replaceChildren();
       byId('studioReset').hidden = true;
-      const status = byId('studioProbeStatus');
-      if (!discovery.canConnect(router)) {
-        status.textContent = '';
-        setTelnetBusy(false);
-        return;
-      }
-      setTelnetBusy(true);
-      status.textContent = 'Đang thử mở MAC-Telnet qua cổng này…';
-      try {
-        await invoke('router_probe', {selection: selectionOf(router)});
-        status.textContent = 'Cổng này cho phép quản trị qua MAC-Telnet.';
-      } catch (error) {
-        status.textContent = 'Không mở được MAC-Telnet. Có thể đang cắm vào cổng WAN bị chặn: hãy chuyển sang cổng LAN. ' + String(error);
-      } finally {
-        setTelnetBusy(false);
-      }
+      renderSelected();
+      byId('studioFoundPassword').focus();
+      probe();
+    }
+    // Đăng nhập xong: giữ phiên MAC, đóng hộp thoại và mở trang LAN.
+    function enterWizard(router, auth, report, installed) {
+      forget();
+      mac = {router, auth, ports: report.ports, hardware: report.hardware};
+      dialog.close();
+      if (!installed) adoptPorts();
+      openPage?.(2);
+      if (installed) watchLan();
     }
     byId('studioFoundForm').onsubmit = async event => {
       event.preventDefault();
-      if (telnetBusy || lanWaiting || !selected || !discovery.canConnect(selected)) return;
-      resetLan();
-      // Đóng hộp thoại hay bấm "Tìm router" sẽ đổi thế hệ: kết quả đến muộn bị bỏ.
-      const run = lanRun;
-      const selection = selectionOf(selected);
-      const username = byId('studioFoundUser').value.trim();
-      const password = byId('studioFoundPassword').value;
-      const status = byId('studioPrecheckStatus');
+      if (telnetBusy || !selected || !discovery.canConnect(selected)) return;
+      // Đóng hộp thoại, quay lại hay đổi dự án sẽ đổi thế hệ: kết quả đến muộn bị bỏ.
+      const run = loginRun;
+      const router = selected;
+      const auth = {username: byId('studioFoundUser').value.trim(), password: byId('studioFoundPassword').value};
+      const login = {selection: selectionOf(router), ...auth};
+      const say = text => setText('studioPrecheckStatus', text);
       const result = byId('studioPrecheckResult');
       result.replaceChildren();
       byId('studioReset').hidden = true;
       setTelnetBusy(true);
-      status.textContent = 'Đang đăng nhập và đọc cấu hình router…';
+      say('Đang đăng nhập và đọc cấu hình router…');
       try {
-        const report = await invoke('router_precheck', {selection, username, password});
-        if (run !== lanRun) return;
-        const mode = report.deviceMode;
-        result.append(line(report.identity + ' · ' + report.board + ' · RouterOS ' + report.version));
-        if (mode) {
-          result.append(line('device-mode ' + mode.mode + ' · fetch ' + (mode.fetch ? 'bật' : 'tắt') + ' · scheduler ' + (mode.scheduler ? 'bật' : 'tắt')));
-        }
-        for (const text of lanSetup.describeHardware(report.hardware)) result.append(line(text));
+        await probing;
+        if (run !== loginRun) return;
+        const report = await invoke('router_precheck', login);
+        if (run !== loginRun) return;
         if (!report.versionOk) {
-          status.textContent = 'Cần RouterOS từ 7.17. Hãy nâng cấp router trước.';
-        } else if (report.leftovers.length) {
-          // Router đã làm Bước 1 cũng có "cấu hình cũ": đọc dấu để tiếp tục đúng chỗ.
-          const lan = await invoke('lan_status', {selection, username, password})
-            .catch(() => null);
-          if (run !== lanRun) return;
-          if (!lan) {
-            // Lỗi tạm thời thì chưa biết router ở trạng thái nào: không được gợi ý reset.
-            status.textContent = 'Chưa đọc được trạng thái Bước 1. Nhập lại mật khẩu rồi bấm "Kiểm tra router" để kiểm tra lại.';
-          } else if (['done', 'running', 'failed'].includes(lan.phase)) {
-            status.textContent = 'Router này đã được cài Bước 1.';
-            lanAuth = {username, password};
-            watchLan();
-          } else {
-            status.textContent = 'Router còn cấu hình cũ, cần reset No Default Configuration trước khi nạp mới.';
-            for (const item of report.leftovers) result.append(line(item.label + ': ' + item.count));
-            byId('studioReset').hidden = false;
-          }
+          say('Cần RouterOS từ 7.17. Hãy nâng cấp router trước.');
+          return;
+        }
+        if (!report.leftovers.length) return enterWizard(router, auth, report);
+        // Router đã làm Bước 1 cũng có "cấu hình cũ": đọc dấu để tiếp tục đúng chỗ.
+        const lan = await invoke('lan_status', login).catch(() => null);
+        if (run !== loginRun) return;
+        if (!lan) {
+          // Lỗi tạm thời thì chưa biết router ở trạng thái nào: không được gợi ý reset.
+          say('Đã đăng nhập nhưng chưa đọc được trạng thái Bước 1. Nhập lại mật khẩu rồi bấm "Đăng nhập" để kiểm tra lại.');
+        } else if (['done', 'running', 'failed'].includes(lan.phase)) {
+          return enterWizard(router, auth, report, true);
         } else {
-          status.textContent = 'Router đang trống, sẵn sàng cho bước cài đặt LAN.';
-          lanAuth = {username, password};
-          showLanForm(report.ports, report.hardware);
+          say('Router còn cấu hình cũ, cần reset No Default Configuration trước khi nạp mới.');
+          result.append(...report.leftovers.map(item => line(item.label + ': ' + item.count)));
+          byId('studioReset').hidden = false;
         }
       } catch (error) {
-        if (run === lanRun) status.textContent = String(error);
+        if (run === loginRun) say(String(error?.message || error));
       } finally {
-        byId('studioFoundPassword').value = '';
+        // Đang gõ lại cho router khác thì không xóa.
+        if (run === loginRun) byId('studioFoundPassword').value = '';
         setTelnetBusy(false);
+        if (run === loginRun && dialog.open) byId('studioFoundPassword').focus();
       }
     };
-    byId('studioResetCopy').onclick = () => copyScript('/system reset-configuration no-defaults=yes\n');
-    byId('studioScan').onclick = () => scan();
-    byId('studioScanAuto').onchange = scheduleScan;
-    dialog.addEventListener('close', stopScan);
-    dialog.addEventListener('close', resetLan);
-    dialog.querySelector('.studio-close').addEventListener('submit', stopScan);
-    button('desktopDiscover', 'Tìm router').onclick = () => {
-      resetLan();
-      found = new Map();
-      selected = undefined;
-      listSignature = undefined;
-      byId('studioFound').hidden = true;
-      byId('studioFoundList').replaceChildren();
-      byId('studioScanStatus').textContent = '';
-      byId('studioScanAdapters').textContent = '';
-      renderResume();
-      show('discovery');
-      scan();
+    const copyReset = () => copyScript('/system reset-configuration no-defaults=yes\n');
+    for (const id of ['studioResetCopy', 'studioPrepareCopy']) byId(id).onclick = copyReset;
+    byId('studioPrepared').onclick = () => {
+      skipped = undefined;
+      startScan(2);
+      byId('studioScanTitle').focus();
     };
+    byId('studioScanBack').onclick = () => startScan(1);
+    byId('studioResetBack').onclick = () => startScan(1);
+    byId('studioFoundBack').onclick = () => {
+      skipped = selected && sighting(selected);
+      startScan(2);
+      byId('studioScanTitle').focus();
+    };
+    dialog.addEventListener('close', () => {
+      stopScan();
+      loginRun++;
+      resetSetup();
+    });
+    dialog.querySelector('.studio-close').addEventListener('submit', stopScan);
+    // `again`: đang làm dở mà mất phiên; router của dự án đã cài LAN thì mở sẵn mục đăng nhập lại.
+    function openConnect(again = false) {
+      if (stageBusy || lanBusy()) {
+        toast('Đang làm việc với router. Đợi xong hoặc bấm "Hủy chờ" trước.');
+        return;
+      }
+      renderResume();
+      byId('studioResumeBox').open = again && resumeList.some(item => item.project === state().meta.project);
+      setText('studioResumeStatus', '');
+      setText('studioPrepareStatus', '');
+      byId('studioScanAdapters').textContent = '';
+      show('discovery');
+      startScan(1);
+    }
+    button('desktopDiscover', 'Tìm router').onclick = () => openConnect();
 
     function setManaged(connection) {
       managed = connection;
@@ -1539,5 +1860,11 @@ window.MTDesktop = {
       checkUpdate(true);
     }).catch(() => {});
     this.finish = finish;
+    this.renderStage = renderStage;
+    this.stageEdited = () => { hidePreview(); drawStage(); };
+    this.stageDone = page => setup.pageDone(session?.router, page);
+    this.forget = forget;
+    // Trình hướng dẫn chỉ mở khi đã có phiên với router.
+    this.begin = () => (mac || session ? openPage?.(2) : openConnect());
   }
 };

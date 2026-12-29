@@ -6,8 +6,11 @@
 //! RouterOS thực thi `$[...]`, `$(...)` và `$biến` ngay trong chuỗi nháy kép.
 
 use super::Part;
-use crate::Result;
-use std::{collections::BTreeSet, net::Ipv4Addr};
+use crate::{Result, Row};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+};
 
 /// Cổng và mạng mà script đụng tới.
 #[derive(Debug, Default, PartialEq)]
@@ -45,6 +48,69 @@ const FIXED3: [&str; 21] = [
     "/tool mac-server ping set enabled=no",
     "/ip neighbor discovery-settings set discover-interface-list=MGMT",
 ];
+
+/// Lệnh của từng mô-đun khi nạp theo trang. Khớp tiền tố chỉ để khoanh vùng: dòng nào lọt
+/// qua vẫn phải đúng dạng ở [`Guard::step3`] hoặc [`Guard::step4`].
+const SYSTEM: [&str; 12] = [
+    "/system ",
+    "/ip dns set ",
+    "/ip service set ",
+    "/ipv6 settings set ",
+    "/interface list add ",
+    "/interface list member add list=LAN ",
+    "/interface list member add list=MGMT ",
+    "/tool mac-server ",
+    "/ip neighbor ",
+    "/ip firewall address-list add list=AUTO-",
+    "/ip firewall filter add ",
+    "/ip firewall nat add ",
+];
+const WAN: [&str; 10] = [
+    "/routing table add ",
+    "/interface vlan add ",
+    "/interface pppoe-client add ",
+    "/ip dhcp-client add ",
+    "/interface list member add list=WAN ",
+    "/ip address add ",
+    "/ip route add ",
+    "/ip firewall mangle add ",
+    "/ip firewall address-list add list=AUTO-LOCAL ",
+    "/ip firewall address-list add list=BYPASS-WAN",
+];
+const VLAN: [&str; 9] = [
+    "/ip firewall address-list add ",
+    PORT_SET,
+    "/interface vlan add ",
+    "/interface list member add list=LAN ",
+    "/ip address add ",
+    "/ip pool add ",
+    "/ip dhcp-server ",
+    "/interface bridge vlan add ",
+    "/interface bridge set bridge-LAN ",
+];
+const PPP: [&str; 7] = [
+    "/ip firewall address-list add ",
+    PORT_REMOVE,
+    "/interface bridge add ",
+    "/interface bridge port add ",
+    "/ip pool add name=pool-PPPoE ",
+    "/ppp ",
+    "/interface pppoe-server server add ",
+];
+const QOS: [&str; 1] = ["/queue "];
+
+/// Bước 3 và 4 nạp gộp thì không khoanh thêm.
+fn in_module(step: u8, line: &str) -> bool {
+    let allowed: &[&str] = match step {
+        31 => &SYSTEM,
+        32 => &WAN,
+        41 => &VLAN,
+        42 => &PPP,
+        43 => &QOS,
+        _ => return true,
+    };
+    allowed.iter().any(|prefix| line.starts_with(prefix))
+}
 
 const NAT: &str = "/ip firewall nat add chain=srcnat out-interface-list=WAN action=masquerade comment=\"AUTO WAN NAT\"";
 
@@ -264,6 +330,116 @@ fn lease_script(wan: u8, port: &str, probe: Ipv4Addr) -> String {
     )
 }
 
+/// Script của DHCP Client khi có `total` WAN và không có IP giám sát: route mặc định của
+/// WAN thứ `wan` trong mọi bảng, gắn với cổng để hai modem trùng gateway không lẫn nhau.
+fn route_script(wan: u8, total: u8, port: &str) -> String {
+    let tables = std::iter::once(("main".to_string(), wan)).chain((1..=total).map(|n| {
+        let distance = if n == wan { 1 } else { wan + 1 };
+        (format!("rt_WAN{n}"), distance)
+    }));
+    let update: String = tables
+        .map(|(table, distance)| {
+            let comment = format!("\"AUTO dhcp WAN{wan} {table}\"");
+            format!(
+                ":set studioRoute [/ip route find where comment={comment}]; \
+                 :if ([:len $studioRoute] = 0) do={{ /ip route add dst-address=0.0.0.0/0 gateway=$studioGw routing-table={table} distance={distance} check-gateway=ping comment={comment} }} \
+                 else={{ /ip route set $studioRoute gateway=$studioGw }}; "
+            )
+        })
+        .collect();
+    format!(
+        ":local studioRoute; :if ($bound = 1) do={{ :local studioGw ($\"gateway-address\" . \"%{port}\"); \
+         {update}}} else={{ /ip route remove [find where comment~\"^AUTO dhcp WAN{wan} \"] }}"
+    )
+}
+
+fn management(network: &str, port: u16, name: &str) -> String {
+    format!(
+        "chain=input action=accept in-interface=bridge-LAN src-address={network} protocol=tcp dst-port={port} comment=\"Management LAN {name}\""
+    )
+}
+
+/// Vai trò của một rule filter đọc từ router.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Kind {
+    ApiSsl,
+    BlockWan,
+    DropInput,
+    DropForward,
+    Other,
+}
+
+/// Bộ rule filter ứng dụng sinh cho một dải LAN, dạng so được với dữ liệu API.
+pub(super) struct FirewallRules(Vec<(BTreeMap<String, String>, Kind)>);
+
+/// Trường chỉ đọc hoặc không ảnh hưởng tới việc khớp gói. Trường lạ khác đều bị so, nên rule có
+/// điều kiện mà ứng dụng không biết sẽ không khớp.
+const NOT_CONDITIONS: [&str; 9] = [
+    "bytes",
+    "packets",
+    "dynamic",
+    "invalid",
+    "disabled",
+    "creation-time",
+    "about",
+    "log",
+    "log-prefix",
+];
+
+/// Điều kiện của một rule: bỏ thuộc tính nội bộ của API (tên bắt đầu bằng dấu chấm như `.id`,
+/// `.about`), giá trị trống (API trả cho tham số chưa đặt) và thứ tự trong
+/// danh sách như `connection-state`.
+fn conditions<'a>(pairs: impl Iterator<Item = (&'a str, &'a str)>) -> BTreeMap<String, String> {
+    pairs
+        .filter(|(key, value)| {
+            !value.is_empty() && !key.starts_with('.') && !NOT_CONDITIONS.contains(key)
+        })
+        .map(|(key, value)| {
+            let mut items: Vec<&str> = value.split(',').collect();
+            items.sort_unstable();
+            (key.to_string(), items.join(","))
+        })
+        .collect()
+}
+
+impl FirewallRules {
+    pub(super) fn new(lan: (Ipv4Addr, u8)) -> Result<Self> {
+        let (low, _) = cidr(&format!("{}/{}", lan.0, lan.1)).ok_or_else(refused)?;
+        let network = format!("{}/{}", Ipv4Addr::from(low), lan.1);
+        let (api_ssl, ssh) = (
+            management(&network, 8729, "API-SSL"),
+            management(&network, 22, "SSH"),
+        );
+        WINBOX_ACCEPT
+            .into_iter()
+            .chain(FILTERS)
+            .chain([DROP_ALL, &api_ssl, &ssh])
+            .map(|rule| {
+                let line = parse(rule)?;
+                let pairs = line.args.iter().map(|(k, v)| (k.as_str(), v.text.as_str()));
+                let kind = match rule {
+                    DROP_ALL => Kind::DropInput,
+                    DROP_FORWARD => Kind::DropForward,
+                    BLOCK_WAN => Kind::BlockWan,
+                    _ if rule == api_ssl => Kind::ApiSsl,
+                    _ => Kind::Other,
+                };
+                Ok((conditions(pairs), kind))
+            })
+            .collect::<Result<_>>()
+            .map(Self)
+    }
+
+    /// Rule của ứng dụng khớp đúng mọi điều kiện với `row`.
+    pub(super) fn find(&self, row: &Row) -> Option<Kind> {
+        let found = conditions(row.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        self.0
+            .iter()
+            .find(|(rule, _)| *rule == found)
+            .map(|(_, kind)| *kind)
+    }
+}
+
 struct Guard<'a> {
     ports: &'a [String],
     lan: (u32, u32),
@@ -271,6 +447,9 @@ struct Guard<'a> {
     touched: Touched,
     /// Interface ảo do chính script tạo ra.
     created: BTreeSet<String>,
+    /// Interface WAN đã cấu hình, và interface đã vào danh sách WAN: firewall chặn theo danh sách.
+    configured: BTreeSet<String>,
+    listed: BTreeSet<String>,
     winbox: bool,
     api_ssl: bool,
     wan_blocked: bool,
@@ -319,12 +498,6 @@ impl Guard<'_> {
     }
 
     fn filter(&mut self, rule: &str) -> Result<()> {
-        let management = |port: u16, name: &str| {
-            format!(
-                "chain=input action=accept in-interface=bridge-LAN src-address={} protocol=tcp dst-port={port} comment=\"Management LAN {name}\"",
-                self.network
-            )
-        };
         let early =
             || "Thứ tự firewall sai: rule accept WinBox, API-SSL phải đứng trước rule drop.";
         check(self.rules.insert(rule.to_string()))?;
@@ -335,7 +508,7 @@ impl Guard<'_> {
         }
         if WINBOX_ACCEPT.contains(&rule) {
             self.winbox = true;
-        } else if rule == management(8729, "API-SSL") {
+        } else if rule == management(&self.network, 8729, "API-SSL") {
             self.api_ssl = true;
         } else if rule == DROP_ALL {
             if !(self.winbox && self.api_ssl) {
@@ -349,7 +522,7 @@ impl Guard<'_> {
             }
             self.wan_blocked = true;
         } else {
-            check(FILTERS.contains(&rule) || rule == management(22, "SSH"))?;
+            check(FILTERS.contains(&rule) || rule == management(&self.network, 22, "SSH"))?;
             if rule.starts_with("chain=input action=drop") && !self.winbox {
                 return Err(early().into());
             }
@@ -420,6 +593,7 @@ impl Guard<'_> {
                 shape(&line, &[("list", Is("WAN")), ("interface", Word)], &[], &[])?;
                 self.start_wan()?;
                 self.wan_interface(line.get("interface"))?;
+                self.listed.insert(line.get("interface").into());
             }
             "/routing table add" => {
                 shape(&line, &[("name", Word)], &[], &["fib"])?;
@@ -463,6 +637,7 @@ impl Guard<'_> {
                 self.start_wan()?;
                 self.wan_interface(line.get("interface"))?;
                 self.created.insert(line.get("name").into());
+                self.configured.insert(line.get("name").into());
             }
             "/ip dhcp-client add" => {
                 shape(
@@ -475,7 +650,8 @@ impl Guard<'_> {
                         ("add-default-route", Word),
                     ],
                     &[
-                        ("default-route-tables", Word),
+                        // Nhiều WAN thì route do script tạo, không dùng route động.
+                        ("default-route-tables", Is("main:1")),
                         ("check-gateway", Is("ping")),
                         ("script", Text),
                     ],
@@ -483,11 +659,19 @@ impl Guard<'_> {
                 )?;
                 self.start_wan()?;
                 let port = self.port(line.get("interface"))?;
+                self.configured.insert(port.clone());
                 let script = line.get("script");
                 if script.is_empty() {
                     check(line.get("add-default-route") == "yes")?;
                 } else {
                     check(line.get("add-default-route") == "no")?;
+                    let routes = (2..=4).any(|total| {
+                        (1..=total).any(|wan| script == route_script(wan, total, &port))
+                    });
+                    if routes {
+                        self.touched.wan.insert(port);
+                        return Ok(());
+                    }
                     let probe: Ipv4Addr = script
                         .split_once("dst-address=")
                         .and_then(|(_, rest)| rest.split_once("/32"))
@@ -511,6 +695,7 @@ impl Guard<'_> {
                 }
                 self.start_wan()?;
                 let port = self.port(line.get("interface"))?;
+                self.configured.insert(port.clone());
                 self.touched.wan.insert(port);
             }
             "/ip route add" => {
@@ -748,8 +933,10 @@ impl Guard<'_> {
                 let name = line.get("interface");
                 if self.is_port(name) {
                     self.change(name)?;
-                } else if name != "bridge-LAN" {
-                    vlan(name)?;
+                } else if name != "bridge-LAN" && !self.created.contains(name) {
+                    return Err(
+                        "PPPoE Server dùng VLAN chưa có trên router. Nạp bước VLAN trước.".into(),
+                    );
                 }
             }
             "/queue type add" => shape(
@@ -789,23 +976,29 @@ pub(super) fn command_lines(script: &str) -> impl Iterator<Item = &str> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-/// `ports`: cổng ethernet có thật; `lan`: địa chỉ của `bridge-LAN` đọc từ router.
+/// `ports`: cổng ethernet có thật; `lan`: địa chỉ của `bridge-LAN` đọc từ router; `vlans`:
+/// VLAN đã có trên `bridge-LAN` (chỉ bước PPPoE Server cần).
 pub(super) fn inspect_script(
     step: u8,
     parts: &[Part],
     ports: &[String],
     lan: (Ipv4Addr, u8),
+    vlans: &[String],
 ) -> Result<Touched> {
     let range = cidr(&format!("{}/{}", lan.0, lan.1)).ok_or_else(refused)?;
+    // Bước WAN không mang theo firewall: prerequisites() đã đọc firewall thật trên router.
+    let protected = step == 32;
     let mut guard = Guard {
         ports,
         lan: range,
         network: format!("{}/{}", Ipv4Addr::from(range.0), lan.1),
         touched: Touched::default(),
-        created: BTreeSet::new(),
-        winbox: false,
-        api_ssl: false,
-        wan_blocked: false,
+        created: vlans.iter().cloned().collect(),
+        configured: BTreeSet::new(),
+        listed: BTreeSet::new(),
+        winbox: protected,
+        api_ssl: protected,
+        wan_blocked: protected,
         drop_all: false,
         forward_drop: false,
         wan_started: false,
@@ -820,15 +1013,35 @@ pub(super) fn inspect_script(
                 .any(|line| line.trim_end().ends_with('\\')),
         )?;
         for line in command_lines(&part.script) {
-            if step == 3 {
+            check(in_module(step, line))?;
+            if matches!(step, 3 | 31 | 32) {
                 guard.step3(line)?;
             } else {
                 guard.step4(line)?;
             }
         }
     }
-    if step == 3 && !(guard.api_ssl && guard.drop_all && guard.forward_drop && guard.wan_started) {
-        return Err("Script Bước 3 thiếu firewall hoặc WAN, chưa có gì thay đổi.".into());
+    let firewall = guard.api_ssl && guard.drop_all && guard.forward_drop;
+    let complete = match step {
+        3 => firewall && guard.wan_started,
+        // Bước WAN sẽ đòi rule này trên router, nên thiếu thì từ chối ngay từ đây.
+        31 => firewall && guard.rules.contains(BLOCK_WAN),
+        32 => guard.wan_started,
+        _ => true,
+    };
+    if !complete {
+        return Err(match step {
+            31 => "Script thiếu firewall, chưa có gì thay đổi.",
+            32 => "Script thiếu cấu hình WAN, chưa có gì thay đổi.",
+            _ => "Script Bước 3 thiếu firewall hoặc WAN, chưa có gì thay đổi.",
+        }
+        .into());
+    }
+    if !guard.configured.is_subset(&guard.listed) {
+        return Err(
+            "Script có đường WAN chưa vào danh sách WAN nên firewall không chặn được đường đó, chưa có gì thay đổi."
+                .into(),
+        );
     }
     Ok(guard.touched)
 }

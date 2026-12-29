@@ -5,6 +5,15 @@ use std::{cell::RefCell, rc::Rc};
 /// Mẫu do `core.js` sinh; `tests/v2-setup.test.cjs` bảo đảm luôn khớp.
 const STEP3_TEXT: &str = include_str!("../../../tests/setup/step3.rsc");
 const STEP4_TEXT: &str = include_str!("../../../tests/setup/step4.rsc");
+const STAGES: [(u8, &str); 5] = [
+    (31, include_str!("../../../tests/setup/stage31.rsc")),
+    (32, include_str!("../../../tests/setup/stage32.rsc")),
+    (41, include_str!("../../../tests/setup/stage41.rsc")),
+    (42, include_str!("../../../tests/setup/stage42.rsc")),
+    (43, include_str!("../../../tests/setup/stage43.rsc")),
+];
+/// Bốn WAN DHCP không có IP giám sát.
+const DHCP4_TEXT: &str = include_str!("../../../tests/setup/dhcp4.rsc");
 const GATEWAY: &str = "192.168.1.1/24";
 
 fn parts(text: &str) -> Vec<Part> {
@@ -49,6 +58,11 @@ struct Router {
     connected: String,
     bridge_ports: Vec<&'static str>,
     filter_rules: usize,
+    /// Rule filter như API trả về; trống thì dùng `filter_rules`.
+    firewall: Vec<Row>,
+    fail_firewall: bool,
+    /// Bảng trả nguyên các dòng cho lệnh print tương ứng.
+    tables: Vec<(&'static str, Row)>,
     /// `/execute` đứt mạng; `true`: script vẫn chạy trên router.
     drop_execute: Option<bool>,
     fail_remove_after_execute: bool,
@@ -72,6 +86,8 @@ struct Router {
     /// Bảng mà mỗi lần ping đi qua (`main` khi không có rule).
     pinged: Vec<String>,
     wan_ip: Option<&'static str>,
+    /// Mọi WAN là DHCP cùng gateway này, trên ether1, ether2…
+    same_gateway: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -195,6 +211,10 @@ impl Api for Fake {
             "/interface/bridge/host/print" => {
                 vec![row(&[("on-interface", router.connected.as_str())])]
             }
+            "/ip/firewall/filter/print" if router.fail_firewall => {
+                return Err("Lỗi giao tiếp RouterOS (BrokenPipe).".into())
+            }
+            "/ip/firewall/filter/print" if !router.firewall.is_empty() => router.firewall.clone(),
             "/ip/firewall/filter/print" => {
                 let mut rows = vec![row(&[("dynamic", "true")])];
                 rows.extend((0..router.filter_rules).map(|_| row(&[("dynamic", "false")])));
@@ -265,7 +285,10 @@ impl Api for Fake {
                 vec![]
             }
             "/interface/list/member/print" => (1..=router.wan)
-                .map(|n| row(&[("list", "WAN"), ("interface", &format!("pppoe-WAN{n}"))]))
+                .map(|n| {
+                    let kind = router.same_gateway.map_or("pppoe-WAN", |_| "ether");
+                    row(&[("list", "WAN"), ("interface", &format!("{kind}{n}"))])
+                })
                 .chain([row(&[("list", "LAN"), ("interface", "bridge-LAN")])])
                 .collect(),
             "/ip/route/print" => router
@@ -275,7 +298,9 @@ impl Api for Fake {
                     let n = table.chars().last().filter(char::is_ascii_digit);
                     let n = n.unwrap_or('1');
                     // WAN1 là PPPoE (chỉ tên giao diện), các WAN khác dạng `ip%giao-diện`.
-                    let gateway = if n == '1' {
+                    let gateway = if let Some(gateway) = router.same_gateway {
+                        format!("{gateway}%ether{n}")
+                    } else if n == '1' {
                         "pppoe-WAN1".to_string()
                     } else {
                         format!("10.0.{n}.1%pppoe-WAN{n}")
@@ -305,7 +330,12 @@ impl Api for Fake {
                 }
                 vec![row(&[("received", &router.ping.to_string())])]
             }
-            _ => vec![],
+            path => router
+                .tables
+                .iter()
+                .filter(|(table, _)| *table == path)
+                .map(|(_, row)| row.clone())
+                .collect(),
         })
     }
     fn call_within(&mut self, words: &[&str], _limit: Duration) -> Result<Vec<Row>> {
@@ -368,7 +398,7 @@ fn changed(fake: &Fake) -> bool {
 const LAN: (Ipv4Addr, u8) = (Ipv4Addr::new(192, 168, 1, 1), 24);
 
 fn inspect(step: u8, script: &str) -> Result<guard::Touched> {
-    inspect_script(step, &one(script), &ethernet(), LAN)
+    inspect_script(step, &one(script), &ethernet(), LAN, &[])
 }
 
 fn joined(text: &str) -> String {
@@ -377,10 +407,10 @@ fn joined(text: &str) -> String {
 
 #[test]
 fn accepts_the_scripts_core_js_produces() {
-    let step3 = inspect_script(3, &parts(STEP3_TEXT), &ethernet(), LAN).unwrap();
+    let step3 = inspect_script(3, &parts(STEP3_TEXT), &ethernet(), LAN, &[]).unwrap();
     assert_eq!(step3.wan, set(&["ether1", "ether2"]));
     assert!(step3.changed.is_empty());
-    let step4 = inspect_script(4, &parts(STEP4_TEXT), &ethernet(), LAN).unwrap();
+    let step4 = inspect_script(4, &parts(STEP4_TEXT), &ethernet(), LAN, &[]).unwrap();
     assert_eq!(step4.changed, set(&["ether4", "ether5"]));
 }
 
@@ -509,12 +539,14 @@ fn requires_the_wan_drop_before_any_wan_command() {
     let drop_first =
         "/ip firewall filter add chain=input action=drop comment=\"Drop all other input\"";
     assert!(inspect(3, drop_first).unwrap_err().contains("Thứ tự"));
-    assert!(inspect_script(3, &parts(STEP3_TEXT), &ethernet()[..1], LAN)
-        .unwrap_err()
-        .contains("không có trên router"));
+    assert!(
+        inspect_script(3, &parts(STEP3_TEXT), &ethernet()[..1], LAN, &[])
+            .unwrap_err()
+            .contains("không có trên router")
+    );
     // Dải LAN thật khác với script thì rule API-SSL không khớp.
     let other = (Ipv4Addr::new(192, 168, 9, 1), 24);
-    assert!(inspect_script(3, &parts(STEP3_TEXT), &ethernet(), other).is_err());
+    assert!(inspect_script(3, &parts(STEP3_TEXT), &ethernet(), other, &[]).is_err());
 }
 
 #[test]
@@ -961,4 +993,504 @@ fn refuses_to_upload_when_flash_is_almost_full() {
     assert!(error.contains("flash"), "{error}");
     assert_eq!(sent(&fake, "/file/add"), 0);
     assert_eq!(sent(&fake, "/execute"), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Nạp theo từng trang
+
+fn stage(step: u8) -> Vec<Part> {
+    let text = STAGES.iter().find(|(n, _)| *n == step).map(|(_, t)| *t);
+    parts(text.unwrap())
+}
+
+/// Firewall do Bước Thiết bị & bảo mật tạo, dạng API trả về: có trường chỉ đọc, tham số chưa
+/// đặt để trống và danh sách có thể đổi thứ tự.
+fn firewall() -> Vec<Row> {
+    joined(STAGES[0].1)
+        .lines()
+        .filter_map(|line| line.strip_prefix("/ip firewall filter add "))
+        .enumerate()
+        .map(|(index, rule)| {
+            let (rule, comment) = rule.split_once(" comment=").unwrap_or((rule, ""));
+            let mut found: Row = rule
+                .split(' ')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(key, value)| {
+                    let mut items: Vec<&str> = value.split(',').collect();
+                    items.reverse();
+                    (key.to_string(), items.join(","))
+                })
+                .collect();
+            found.extend(row(&[
+                (".id", &format!("*{index}")),
+                ("comment", comment.trim_matches('"')),
+                ("bytes", "12"),
+                (".about", "x"),
+                ("packets", "1"),
+                ("invalid", "false"),
+                ("dynamic", "false"),
+                ("disabled", "false"),
+                ("log", "false"),
+                ("log-prefix", ""),
+                (
+                    "connection-nat-state",
+                    found.get("connection-nat-state").map_or("", |_| "dstnat"),
+                ),
+            ]));
+            found
+        })
+        .collect()
+}
+
+fn rule_at(rules: &[Row], comment: &str) -> usize {
+    rules
+        .iter()
+        .position(|rule| field(rule, "comment") == comment)
+        .unwrap()
+}
+
+/// Router giả đã có các dấu `studio-step<n>`.
+fn staged(markers: &[(&str, &str)]) -> Fake {
+    let fake = router();
+    let mut state = fake.0.borrow_mut();
+    for (name, comment) in markers {
+        state.markers.insert(name.to_string(), comment.to_string());
+    }
+    state.firewall = firewall();
+    state.wan = 0;
+    drop(state);
+    fake
+}
+
+const SYSTEM_DONE: (&str, &str) = ("studio-step31", "studio:ok:1:1:x");
+const WAN_VERIFIED: (&str, &str) = ("studio-step32", "studio:verified:2:2:x");
+
+#[test]
+fn every_stage_installs_with_its_own_marker() {
+    let fake = router();
+    fake.0.borrow_mut().wan = 0;
+    run(&fake, 31, &stage(31)).unwrap();
+    fake.0.borrow_mut().firewall = firewall();
+    run(&fake, 32, &stage(32)).unwrap();
+    assert!(run(&fake, 41, &stage(41)).unwrap_err().contains("Bước WAN"));
+    {
+        let mut state = fake.0.borrow_mut();
+        state.wan = 2;
+        state.routes = BOTH.to_vec();
+    }
+    assert!(verify(&fake).unwrap().iter().all(|check| check.ok));
+    // Ba mô-đun tùy chọn độc lập với nhau: nạp ngược thứ tự cũng được.
+    for step in [43, 42, 41] {
+        run(&fake, step, &stage(step)).unwrap();
+    }
+    let state = fake.0.borrow();
+    for (name, start) in [
+        ("studio-step31", "studio:ok:1:1:"),
+        ("studio-step32", "studio:verified:2:2:"),
+        ("studio-step41", "studio:ok:2:2:"),
+        ("studio-step42", "studio:ok:1:1:"),
+        ("studio-step43", "studio:ok:1:1:"),
+    ] {
+        assert!(state.markers[name].starts_with(start), "{name}");
+    }
+    assert!(!state.markers.contains_key("studio-step3"));
+    assert!(state.files.is_empty());
+    drop(state);
+    let seen = read_state(&mut fake.clone()).unwrap();
+    assert!(seen.stages.qos.complete() && !seen.running());
+    assert!(run(&fake, 32, &stage(32))
+        .unwrap_err()
+        .contains("Bước WAN đã được cài"));
+}
+
+#[test]
+fn each_stage_accepts_only_its_own_commands() {
+    for (step, _) in STAGES {
+        for (other, text) in STAGES {
+            let result = inspect(step, &joined(text));
+            assert_eq!(result.is_ok(), step == other, "{step} nhận {other}");
+        }
+    }
+    let system = joined(STAGES[0].1);
+    for line in joined(STAGES[1].1).lines() {
+        // Mạng nối trực tiếp của WAN tĩnh dùng chung danh sách AUTO-LOCAL nên không xét ở đây.
+        assert!(inspect(31, &format!("{system}{line}\n")).is_err(), "{line}");
+    }
+    for extra in [
+        "/ip  route add dst-address=0.0.0.0/0 gateway=1.1.1.1 routing-table=main",
+        "/interface list member  add list=WAN interface=ether1",
+        "/interface list member add interface=ether1 list=WAN",
+    ] {
+        assert!(
+            inspect(31, &format!("{system}{extra}\n")).is_err(),
+            "{extra}"
+        );
+    }
+    for needle in [
+        "Management LAN API-SSL",
+        "Drop all other input",
+        "Default deny forward",
+        "Bootstrap block WAN",
+    ] {
+        let without: String = system
+            .lines()
+            .filter(|line| !line.contains(needle))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(inspect(31, &without).is_err(), "{needle}");
+    }
+    assert!(inspect(32, "/routing table add name=rt_WAN1 fib")
+        .unwrap_err()
+        .contains("thiếu cấu hình WAN"));
+}
+
+#[test]
+fn wan_needs_the_real_firewall_on_the_router() {
+    let step = stage(32);
+    let refuse = |fake: &Fake, wanted: &str| {
+        let error = run(fake, 32, &step).unwrap_err();
+        assert!(error.contains(wanted), "{wanted}: {error}");
+        assert!(!changed(fake), "{wanted}");
+    };
+    refuse(&staged(&[]), "Chưa nạp xong Bước Thiết bị");
+    let half = ("studio-step31", "studio:error:1:1:x");
+    refuse(&staged(&[half]), "Chưa nạp xong Bước Thiết bị");
+    for comment in [
+        "Management LAN API-SSL",
+        "Drop all other input",
+        "Bootstrap block WAN management",
+        "Default deny forward",
+    ] {
+        let index = rule_at(&firewall(), comment);
+        let edit = |change: &dyn Fn(&mut Vec<Row>), wanted: &str| {
+            let fake = staged(&[SYSTEM_DONE]);
+            change(&mut fake.0.borrow_mut().firewall);
+            refuse(&fake, wanted);
+        };
+        let set = |key: &'static str, value: &'static str| {
+            move |rules: &mut Vec<Row>| {
+                rules[index].insert(key.into(), value.into());
+            }
+        };
+        edit(&|rules| drop(rules.remove(index)), "Firewall trên router");
+        edit(&set("disabled", "true"), "Firewall trên router");
+        edit(&set("invalid", "true"), "Firewall trên router");
+        // Rule bị sửa hoặc thu hẹp dù comment vẫn đúng.
+        let edited = format!("Rule số {index} ");
+        edit(&set("action", "log"), &edited);
+        edit(&set("src-address", "10.9.9.9"), &edited);
+        edit(&set("protocol", "udp"), &edited);
+        edit(&set("tham-so-moi", "x"), &edited);
+    }
+    let swapped = staged(&[SYSTEM_DONE]);
+    {
+        let rules = &mut swapped.0.borrow_mut().firewall;
+        let (a, b) = (
+            rule_at(rules, "Management LAN API-SSL"),
+            rule_at(rules, "Drop all other input"),
+        );
+        rules.swap(a, b);
+    }
+    refuse(&swapped, "Firewall trên router");
+    let unreadable = staged(&[SYSTEM_DONE]);
+    unreadable.0.borrow_mut().fail_firewall = true;
+    refuse(&unreadable, "BrokenPipe");
+    let used = staged(&[SYSTEM_DONE]);
+    used.0.borrow_mut().wan = 1;
+    refuse(&used, "Không nạp đè");
+    run(&staged(&[SYSTEM_DONE]), 32, &step).unwrap();
+}
+
+#[test]
+fn a_foreign_rule_before_the_last_drop_blocks_the_wan() {
+    let foreign = |chain: &str, action: &str| {
+        row(&[
+            ("chain", chain),
+            ("action", action),
+            ("comment", "Bootstrap established"),
+            ("disabled", "false"),
+        ])
+    };
+    let last_input = rule_at(&firewall(), "Drop all other input");
+    let last_forward = rule_at(&firewall(), "Default deny forward");
+    for action in ["accept", "jump", "passthrough", "fasttrack-connection"] {
+        for (chain, at) in [
+            ("input", 0),
+            ("input", last_input),
+            ("forward", last_forward),
+        ] {
+            let fake = staged(&[SYSTEM_DONE]);
+            fake.0
+                .borrow_mut()
+                .firewall
+                .insert(at, foreign(chain, action));
+            let error = run(&fake, 32, &stage(32)).unwrap_err();
+            assert!(error.contains(&format!("Rule số {at} ")), "{error}");
+            // Không lặp nội dung đọc từ router.
+            assert!(!error.contains("Bootstrap established"));
+            assert!(!changed(&fake));
+        }
+    }
+    // Sau rule chặn cuối, chain khác, đang tắt hoặc động: không ảnh hưởng.
+    let fake = staged(&[SYSTEM_DONE]);
+    {
+        let rules = &mut fake.0.borrow_mut().firewall;
+        rules.insert(last_input + 1, foreign("input", "accept"));
+        rules.push(foreign("forward", "accept"));
+        rules.insert(0, foreign("output", "accept"));
+        for key in ["disabled", "dynamic"] {
+            let mut ignored = foreign("input", "accept");
+            ignored.insert(key.into(), "true".into());
+            rules.insert(0, ignored);
+        }
+    }
+    run(&fake, 32, &stage(32)).unwrap();
+}
+
+#[test]
+fn nothing_starts_or_cleans_while_another_step_is_running() {
+    for (name, label) in [
+        ("studio-step31", "Thiết bị"),
+        ("studio-step43", "PCQ"),
+        ("studio-step5", "NetWatch"),
+    ] {
+        let fake = staged(&[WAN_VERIFIED, (name, "studio:running:1:1:x")]);
+        fake.0
+            .borrow_mut()
+            .files
+            .push(("studio-setup-43-1-1.rsc".into(), 9));
+        let error = run(&fake, 41, &stage(41)).unwrap_err();
+        assert!(
+            error.contains("đang chạy") && error.contains(label),
+            "{error}"
+        );
+        assert!(!changed(&fake));
+        assert!(remove_files(&mut fake.clone()).is_err());
+        assert_eq!(sent(&fake, "/file/remove"), 0);
+        // Dấu bị kẹt: chỉ lệnh dọn có xác nhận mới xóa.
+        assert_eq!(purge_files(&mut fake.clone()), Ok(1));
+    }
+    // Dấu `sending` chưa chạy nên không chặn, như trước.
+    let fake = staged(&[WAN_VERIFIED, ("studio-step43", "studio:sending:1:1:x")]);
+    run(&fake, 41, &stage(41)).unwrap();
+}
+
+#[test]
+fn vlan_and_pppoe_server_never_take_a_wan_port() {
+    let link = |table, name, parent| (table, row(&[("name", name), ("interface", parent)]));
+    for (step, port) in [(41, "ether4"), (42, "ether5")] {
+        for (used, refused) in [(port, true), ("ether1", false)] {
+            let fake = staged(&[WAN_VERIFIED]);
+            {
+                let mut state = fake.0.borrow_mut();
+                state.wan = 1;
+                // pppoe-WAN1 chạy trên vlan-WAN1, vlan-WAN1 nằm trên cổng thật.
+                state.tables = vec![
+                    link("/interface/pppoe-client/print", "pppoe-WAN1", "vlan-WAN1"),
+                    link("/interface/vlan/print", "vlan-WAN1", used),
+                ];
+            }
+            let result = run(&fake, step, &stage(step));
+            assert_eq!(result.is_err(), refused, "{step} {used}: {result:?}");
+            if let Err(error) = result {
+                assert!(
+                    error.contains(&format!("Cổng {port} đang là WAN")),
+                    "{error}"
+                );
+                assert!(!changed(&fake));
+            }
+        }
+        let fake = staged(&[WAN_VERIFIED]);
+        {
+            let mut state = fake.0.borrow_mut();
+            state.wan = 1;
+            // DHCP: cổng nằm thẳng trong danh sách WAN.
+            state.same_gateway = Some("192.168.88.1");
+        }
+        run(&fake, step, &stage(step)).unwrap();
+        assert_eq!(
+            wan_ports(&mut fake.clone(), &ethernet()).unwrap(),
+            set(&["ether1"])
+        );
+    }
+    // Dữ liệu vòng không làm treo.
+    let fake = staged(&[]);
+    fake.0.borrow_mut().wan = 1;
+    fake.0.borrow_mut().tables = vec![link("/interface/vlan/print", "pppoe-WAN1", "pppoe-WAN1")];
+    assert!(wan_ports(&mut fake.clone(), &ethernet())
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn every_configured_wan_must_be_in_the_wan_list() {
+    let fixed_ip = "/ip address add address=10.9.0.2/24 interface=ether1 comment=\"WAN1\"\n\
+                    /interface list member add list=WAN interface=ether1\n";
+    inspect(32, fixed_ip).unwrap();
+    for (step, script) in [
+        (32, joined(STAGES[1].1)),
+        (32, joined(DHCP4_TEXT)),
+        (
+            32,
+            format!("{fixed_ip}/interface list member add list=WAN interface=ether2\n"),
+        ),
+        (3, joined(STEP3_TEXT)),
+    ] {
+        for line in script.lines().filter(|line| {
+            line.starts_with("/interface list member add list=WAN") && !line.ends_with("ether2")
+                || line.ends_with("list=WAN interface=ether2") && !script.contains("10.9.0.2")
+        }) {
+            let error = inspect(step, &script.replace(&format!("{line}\n"), "")).unwrap_err();
+            assert!(error.contains("chưa vào danh sách WAN"), "{line}: {error}");
+        }
+    }
+}
+
+#[test]
+fn the_two_methods_never_mix() {
+    let step3 = ("studio-step3", "studio:verified:3:3:x");
+    let step4 = ("studio-step4", "studio:ok:4:4:x");
+    let refuse = |markers: &[(&str, &str)], step: u8, parts: &[Part]| {
+        let fake = staged(markers);
+        let error = run(&fake, step, parts).unwrap_err();
+        assert!(error.contains("hai cách nạp"), "{step}: {error}");
+        assert!(!changed(&fake));
+    };
+    refuse(&[step3], 31, &stage(31));
+    refuse(&[step3, SYSTEM_DONE], 32, &stage(32));
+    refuse(&[SYSTEM_DONE], 3, &parts(STEP3_TEXT));
+    refuse(&[WAN_VERIFIED], 3, &parts(STEP3_TEXT));
+    for step in [41, 42, 43] {
+        refuse(&[step3, step4], step, &stage(step));
+        let marker = format!("studio-step{step}");
+        refuse(
+            &[step3, (&marker, "studio:ok:1:1:x")],
+            4,
+            &parts(STEP4_TEXT),
+        );
+        // Router cài Bước 3 kiểu cũ vẫn nạp tiếp từng trang được.
+        run(&staged(&[step3]), step, &stage(step)).unwrap();
+    }
+}
+
+#[test]
+fn pppoe_server_needs_its_vlan_on_the_router() {
+    let step =
+        one(&joined(STAGES[3].1).replace("interface=ether5 service", "interface=vlan20 service"));
+    let fake = staged(&[WAN_VERIFIED]);
+    let vlan = |interface: &str, disabled: &str| {
+        row(&[
+            ("name", "vlan20"),
+            ("interface", interface),
+            ("disabled", disabled),
+        ])
+    };
+    for (interface, disabled) in [("ether1", "false"), ("bridge-LAN", "true")] {
+        fake.0.borrow_mut().tables = vec![("/interface/vlan/print", vlan(interface, disabled))];
+        let error = run(&fake, 42, &step).unwrap_err();
+        assert!(error.contains("VLAN chưa có trên router"), "{error}");
+        assert!(!changed(&fake));
+    }
+    fake.0.borrow_mut().tables = vec![("/interface/vlan/print", vlan("bridge-LAN", "false"))];
+    run(&fake, 42, &step).unwrap();
+}
+
+#[test]
+fn optional_stages_refuse_only_their_own_leftovers() {
+    let queue = row(&[("name", "Auto-FairShare")]);
+    let table = |step: u8| match step {
+        41 => ("/interface/vlan/print", row(&[("name", "vlan10")])),
+        42 => ("/interface/pppoe-server/server/print", row(&[])),
+        _ => ("/queue/simple/print", queue.clone()),
+    };
+    for step in [41, 42, 43] {
+        for leftover in [41, 42, 43] {
+            let fake = staged(&[WAN_VERIFIED]);
+            fake.0.borrow_mut().tables = vec![table(leftover)];
+            let result = run(&fake, step, &stage(step));
+            assert_eq!(result.is_err(), step == leftover, "{step} {leftover}");
+        }
+    }
+}
+
+#[test]
+fn verify_writes_the_marker_that_was_installed() {
+    let fake = installed(2, BOTH.to_vec());
+    {
+        let mut state = fake.0.borrow_mut();
+        state.markers.remove("studio-step3");
+        state
+            .markers
+            .insert("studio-step32".into(), "studio:ok:2:2:y".into());
+    }
+    assert!(verify(&fake).unwrap().iter().all(|check| check.ok));
+    let state = fake.0.borrow();
+    assert_eq!(state.markers["studio-step32"], "studio:verified:2:2:y");
+    assert!(!state.markers.contains_key("studio-step3"));
+}
+
+#[test]
+fn accepts_only_the_exact_dhcp_route_script() {
+    let touched = inspect(32, &joined(DHCP4_TEXT)).unwrap();
+    assert_eq!(touched.wan, set(&["ether1", "ether2", "ether3", "ether4"]));
+    for (old, new) in [
+        ("distance=3 ", "distance=4 "),
+        ("check-gateway=ping ", ""),
+        ("%ether2", "%ether3"),
+        ("%ether2", "%bridge-LAN"),
+        ("0.0.0.0/0", "8.8.8.8/32"),
+        ("^AUTO dhcp WAN2 ", "^AUTO"),
+        ("^AUTO dhcp WAN2 ", ""),
+        ("] }\"", "]; /system reboot }\""),
+        ("add-default-route=no", "add-default-route=yes"),
+        (
+            ":local studioRoute;",
+            ":local studioRoute; /user remove admin;",
+        ),
+    ] {
+        let line = joined(DHCP4_TEXT)
+            .lines()
+            .find(|line| line.contains("dhcp-client add interface=ether2"))
+            .unwrap()
+            .to_string();
+        let changed = line.replace(old, new);
+        assert_ne!(changed, line, "{old}");
+        assert!(
+            inspect(32, &joined(DHCP4_TEXT).replace(&line, &changed)).is_err(),
+            "{old} -> {new}"
+        );
+    }
+    // Route động nhiều bảng không còn được nhận.
+    let dynamic = "/interface list member add list=WAN interface=ether1\n/ip dhcp-client add interface=ether1 use-peer-dns=no use-peer-ntp=no disabled=no add-default-route=yes default-route-tables=";
+    assert!(inspect(32, &format!("{dynamic}main:1 check-gateway=ping")).is_ok());
+    assert!(inspect(32, &format!("{dynamic}main:1,rt_WAN1:1 check-gateway=ping")).is_err());
+}
+
+#[test]
+fn wans_with_the_same_gateway_and_address_are_checked_one_by_one() {
+    let fake = installed(2, BOTH.to_vec());
+    {
+        let mut state = fake.0.borrow_mut();
+        state.same_gateway = Some("192.168.88.1");
+        state.wan_ip = Some("192.168.88.10/24");
+    }
+    assert!(verify(&fake).unwrap().iter().all(|c| c.ok));
+    let state = fake.0.borrow();
+    assert_eq!(state.pinged, ["rt_WAN1", "rt_WAN2"]);
+    assert!(state.rules.is_empty());
+    assert_eq!(state.markers["studio-step3"], "studio:verified:3:3:x");
+}
+
+#[test]
+fn a_modem_on_the_lan_range_is_reported_without_a_ping() {
+    for (count, routes) in [(2, BOTH.to_vec()), (1, vec![("main", "1")])] {
+        let fake = installed(count, routes);
+        fake.0.borrow_mut().same_gateway = Some("192.168.1.1");
+        fake.0.borrow_mut().wan_ip = Some("192.168.1.15/24");
+        for check in verify(&fake).unwrap() {
+            assert!(!check.ok && check.message.contains("trùng dải LAN"));
+        }
+        assert_eq!(sent(&fake, "/ping"), 0);
+        assert_eq!(fake.0.borrow().markers["studio-step3"], "studio:ok:3:3:x");
+    }
 }

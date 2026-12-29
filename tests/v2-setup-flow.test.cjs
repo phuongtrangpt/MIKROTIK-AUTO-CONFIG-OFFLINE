@@ -88,7 +88,7 @@ function start(handlers, storage = new Map()) {
   window.MTDesktop.start({
     projectSnapshot: () => ({data: project}), loadProject() {}, toast() {}, download() {}, copyScript() {},
     state: () => JSON.parse(JSON.stringify(project)), setWireGuard() {}, setLan() {},
-    setBypass: text => { project.bypass = text; }
+    setBypass: text => { project.bypass = text; }, currentPage: () => 2, openPage() {}
   });
   return {get, created, calls, stored, project};
 }
@@ -107,12 +107,13 @@ async function openSetup(handlers, storage) {
   }, storage);
   app.get('desktopDiscover').onclick();
   await settle();
-  await app.created.find(item => item.textContent === 'Chọn').onclick();
+  app.get('studioPrepared').onclick();
+  await settle();
   app.get('studioFoundUser').value = 'admin';
   app.get('studioFoundPassword').value = 'test-only-setup';
   await app.get('studioFoundForm').onsubmit({preventDefault() {}});
   await settle();
-  app.get('studioLanContinue').onclick();
+  app.get('stageDialog').onclick();
   await settle();
   return app;
 }
@@ -165,7 +166,7 @@ test('mở lại ứng dụng vào thẳng API-SSL bằng CA đã lưu, không c
   const app = start({discover_routers: () => ({warnings: [], adapters: [], routers: []}), setup_state: () => routerState()}, storage);
   app.get('desktopDiscover').onclick();
   await settle();
-  assert.equal(app.get('studioResume').hidden, false);
+  assert.equal(app.get('studioResumeBox').hidden, false);
   app.get('studioResumePassword').value = 'test-only-again';
   app.get('studioResume').onsubmit({preventDefault() {}});
   await settle();
@@ -173,6 +174,8 @@ test('mở lại ứng dụng vào thẳng API-SSL bằng CA đã lưu, không c
   assert.equal(JSON.stringify(sent), JSON.stringify({gateway: '192.168.10.1/24', username: 'admin', password: 'test-only-again', caPem: 'CA'}));
   assert.ok(!app.calls.some(call => /^(lan_|router_)/.test(call.command)));
   assert.equal(app.get('studioResumePassword').value, '');
+  app.get('stageDialog').onclick();
+  await settle();
   assert.equal(app.get('studioStep3').disabled, false);
   assert.ok(![...storage.values()].join('').includes('test-only'));
 });
@@ -181,7 +184,7 @@ test('chưa lưu router nào thì không hiện mục tiếp tục', async () =>
   const app = start({discover_routers: () => ({warnings: [], adapters: [], routers: []})});
   app.get('desktopDiscover').onclick();
   await settle();
-  assert.equal(app.get('studioResume').hidden, true);
+  assert.equal(app.get('studioResumeBox').hidden, true);
 });
 
 test('Bước 5 chỉ mở sau khi ping Internet, hai mục độc lập với Bước 4', () => {
@@ -215,7 +218,11 @@ test('mật khẩu NetWatch không được lưu và ô nhập là type=password
 
 test('dòng việc tiếp theo chỉ đúng nút cần bấm', () => {
   const router = {step1Done: true, deviceMode: {fetch: true, scheduler: true}, step3: {state: 'none'}, step4: {state: 'none'}};
-  assert.match(S.nextAction(router), /Cài WAN và Firewall/);
+  // Nạp từng trang là đường chính; router không trả `stages` cũng không lỗi.
+  assert.match(S.nextAction(router), /Về trình hướng dẫn.*02 Thiết bị/);
+  assert.match(S.nextAction({...router, stages: {system: {state: 'ok', part: 1, total: 1}}}), /03 Đường Internet/);
+  assert.match(S.nextAction({...router, stages: {wan: {state: 'ok', part: 2, total: 2}}}), /Kiểm tra Internet/);
+  assert.match(S.nextAction({...router, step3: {state: 'ok', part: 1, total: 3}}), /Cài WAN và Firewall/);
   assert.match(S.nextAction({...router, step3: {state: 'verified'}}), /tùy chọn/);
   assert.match(S.nextAction({...router, deviceMode: {}}), /Bước 2/);
   assert.match(S.nextAction({...router, step1Done: false}), /Bước 1/);

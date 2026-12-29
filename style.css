@@ -75,9 +75,33 @@
 #studioFoundList strong,#studioFoundList small{display:block}
 #studioFoundList small{color:var(--muted)}
 #studioFoundWarnings li{margin:8px 0}
+[data-theme="dark"] #studioScanStatus{background:var(--soft);border-color:var(--line);color:var(--ink)}
 [data-theme="dark"] #studioFoundWarnings .callout.danger{background:#3a1f26;border-color:#7a3b46;color:#ffc4ca}
 [data-theme="dark"] :is(.wan-card,.badge-lite,.summary-panel,.update-panel .note){background:var(--panel);border-color:var(--line);color:var(--ink)}
 [data-theme="dark"] :is(.card-head,.summary-title,.summary-row,.badge-lite,.eyebrow,.welcome-kicker){color:var(--muted)}
 /* Cửa sổ desktop tối thiểu 900px: nhiều nút thì xuống dòng thay vì làm tràn trang. */
 @media(min-width:751px){.topbar{height:auto;min-height:68px;gap:12px}.topbar-actions{flex-wrap:wrap;justify-content:flex-end;padding:8px 0;min-width:0}.topbar-crumb{min-width:0}}
-#studioLanForm h3{margin:16px 0 8px}#studioLanForm .port-check{background:var(--soft);border-color:var(--line)}
+/* Màn kết nối router: ba chặng */
+.phase-bar{display:flex;gap:8px;margin:0 0 16px;padding:0;list-style:none}
+.phase-bar li{flex:1;padding:8px 10px;border-bottom:3px solid var(--line);color:var(--muted);font-weight:650;text-align:center}
+.phase-bar .active{border-color:var(--primary);color:var(--primary)}
+.phase-bar .done{border-color:var(--green)}
+.phase-steps{margin:0;padding-left:20px}
+.phase-steps>li{margin:0 0 12px;padding-left:4px}
+.phase-steps .btn{margin:6px 0}
+.phase-steps .callout{margin:4px 0 0}
+.phase-actions{position:sticky;bottom:-24px;margin:0 -24px;padding:12px 24px;background:var(--panel);border-top:1px solid var(--line)}
+#studioDiscovery h3{margin:6px 0 8px}
+#studioDiscovery h3:focus{outline:none}
+.studio-dialog .stage-note{margin:10px 0;font-weight:600}
+.stage-note:empty,#studioProbeStatus:empty,#studioFoundInfo:empty{display:none}
+.stage-list{margin:0 0 12px;padding-left:20px;color:var(--ink)}
+.side-project{padding:0 12px 10px;color:#c9d6ee;font-size:12px;overflow-wrap:anywhere}
+/* Khung nạp cấu hình cuối mỗi trang của bản desktop */
+.stage-panel{margin-top:22px;padding:18px;border:1px solid var(--primary);border-radius:14px;background:var(--soft);min-width:0}
+.stage-panel .hint{margin:0 0 10px;color:var(--muted)}
+.stage-panel .callout{margin:0 0 12px;overflow-wrap:anywhere}
+.stage-panel .stage-note{margin:0 0 12px;font-weight:600;color:var(--ink);overflow-wrap:anywhere}
+#stepContent{min-width:0}
+.stage-panel .codeblock{margin-top:14px;max-height:320px}
+[data-theme="dark"] .stage-panel .callout:not(.warn){background:var(--panel);border-color:var(--line);color:var(--ink)}

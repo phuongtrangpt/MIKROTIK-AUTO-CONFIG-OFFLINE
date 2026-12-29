@@ -156,7 +156,7 @@ class Console:
 
 
 
-def start_guest(image, qemu, scratch, name, links, upstream=False):
+def start_guest(image, qemu, scratch, name, links, upstream=False, same_wan=False):
     disk = scratch / (name + '.img')
     shutil.copyfile(image, disk)
     cmd = [qemu, '-display', 'none', '-vga', 'none', '-monitor', 'none', '-serial', 'stdio', '-m', '256',
@@ -167,7 +167,9 @@ def start_guest(image, qemu, scratch, name, links, upstream=False):
             operation = 'connect' if upstream else 'listen'
             netdev = f'socket,id=net{index},{operation}=127.0.0.1:{link}'
         else:
-            netdev = f'user,id=net{index},net=10.16.{index}.0/24'
+            # Mỗi mạng user của QEMU là một mạng riêng, kể cả khi cùng dải: như hai modem giống hệt nhau.
+            subnet = 1 if same_wan and index == 2 else index
+            netdev = f'user,id=net{index},net=10.16.{subnet}.0/24'
         side = 13 if upstream else 12
         cmd += ['-netdev', netdev, '-device',
                 f'e1000,netdev=net{index},mac=52:54:00:{side:02x}:00:{index:02x}']
@@ -300,10 +302,11 @@ def verify_wan_through_table(console, wan, gateway):
     if ping_received(console, gateway, source) > 1:
         raise AssertionError('Routing rule does not steer router-originated ping')
     remove_rule()
+    return found[1], source
 
 
-def run_setup(console, scratch):
-    """Router đã qua Bước 1, rồi nạp Bước 3 và 4 như ứng dụng."""
+def prepare_step1(console):
+    """Đưa router về trạng thái đã qua Bước 1."""
     console.command('/ip dhcp-client remove [find]')
     for command in (
         '/interface bridge add name=bridge-LAN vlan-filtering=no comment="studio-lan:done"',
@@ -313,9 +316,140 @@ def run_setup(console, scratch):
         '/ip address add address=192.168.1.1/24 interface=bridge-LAN',
         '/ip pool add name=pool-LAN ranges=192.168.1.100-192.168.1.200',
         '/ip dhcp-server add name=dhcp-LAN interface=bridge-LAN address-pool=pool-LAN disabled=no',
-        '/system script add name=studio-step3 source="#"',
     ):
         console.command(command)
+
+
+def import_parts(console, files):
+    """Nạp từng phần như ứng dụng: dry-run rồi import."""
+    for file in files:
+        name = 'studio-setup-' + file.name
+        console.upload(file, name)
+        console.import_fixture(name, dry_run=True)
+        console.import_fixture(name)
+
+
+def run_stages(console, scratch):
+    """Router đã qua Bước 1, rồi nạp lần lượt từng trang với 2 WAN DHCP."""
+    prepare_step1(console)
+
+    def install(stage):
+        files = sorted(scratch.glob(f'stage-{stage}-*.rsc'))
+        if not files:
+            raise AssertionError(f'Missing fixtures for stage {stage}')
+        import_parts(console, files)
+
+    install(31)
+    console.check('[/system identity get name] = "CHR-STAGES"')
+    console.check('[:len [/interface list member find where list=WAN]] = 0')
+    console.check('[:len [/ip dhcp-client find]] = 0')
+    # Đúng các rule mà setup.rs (require_firewall) đòi trước khi nạp WAN.
+    for chain, action, comment in (
+        ('input', 'accept', 'Management LAN API-SSL'),
+        ('input', 'drop', 'Drop all other input'),
+        ('input', 'drop', 'Bootstrap block WAN management'),
+        ('forward', 'drop', 'Default deny forward'),
+    ):
+        console.check(f'[:len [/ip firewall filter find where chain={chain} and action={action} '
+                      f'and comment="{comment}" and disabled=no]] = 1')
+
+    install(32)
+    console.check('[:len [/interface list member find where list=WAN]] = 2')
+    console.check('[:len [/ip firewall mangle find where comment~"^PCC "]] > 0')
+    console.check('[:len [/ip firewall address-list find where list=BYPASS-WAN2]] = 1')
+    console.command('/routing table add name=studio-empty fib')
+    verify_wan_through_table(console, 1, '10.16.1.2')
+    verify_wan_through_table(console, 2, '10.16.2.2')
+    console.command('/routing table remove [find where name=studio-empty]')
+
+    install(41)
+    console.check('[/interface bridge get bridge-LAN vlan-filtering] = true')
+    console.check('[:len [/ip dhcp-server find where name=dhcp-vlan10 and disabled=no]] = 1')
+    console.check('[:len [/interface vlan find where name=vlan20 and interface=bridge-LAN]] = 1')
+    install(42)
+    console.check('[:len [/ppp secret find where name=lab-user and service=pppoe]] = 1')
+    console.check('[:len [/interface pppoe-server server find where interface=vlan20 and disabled=no]] = 1')
+    install(43)
+    console.check('[:len [/queue simple find where name=Auto-FairShare]] = 1')
+    for network in ('192.168.1.0/24', '192.168.10.0/24', '10.20.0.0/24'):
+        for name in ('AUTO-LOCAL', 'AUTO-INET'):
+            console.check(f'[:len [/ip firewall address-list find where list={name} and address={network}]] = 1')
+    console.check('[:len [/interface bridge port find where interface=ether3 and bridge=bridge-LAN]] = 1')
+    print('PASS RouterOS CHR stages: system, WAN (2 DHCP), VLAN, PPPoE Server on VLAN and PCQ page by page', flush=True)
+
+
+def sent_packets(console, port):
+    output = console.command(f':put ("TX=" . [/interface get {port} tx-packet])')
+    found = re.search(r'(?m)^\s*TX=(\d+)\s*$', output)
+    if not found:
+        raise AssertionError(output)
+    return int(found[1])
+
+
+def run_samegw(console, scratch):
+    """Hai modem DHCP cùng gateway và cấp cùng IP: mỗi bảng phải ra đúng cổng của nó."""
+    gateway = '10.16.1.2'
+    prepare_step1(console)
+    for stage in (31, 32):
+        files = sorted(scratch.glob(f'samegw-{stage}-*.rsc'))
+        if not files:
+            raise AssertionError(f'Missing fixtures for stage {stage}')
+        import_parts(console, files)
+    for wan in (1, 2):
+        console.check_eventually(f'[:len [/ip route find where comment~"^AUTO dhcp WAN{wan} "]] = 3')
+    console.command('/routing table add name=studio-empty fib')
+    sources = []
+    for wan in (1, 2):
+        port, source = verify_wan_through_table(console, wan, gateway)
+        if port != f'ether{wan}':
+            raise AssertionError(f'rt_WAN{wan} uses {port}')
+        sources.append(source)
+    console.command('/routing table remove [find where name=studio-empty]')
+    if sources[0] != sources[1]:
+        raise AssertionError(f'Fixture must give both WANs the same address: {sources}')
+
+    # Bộ đếm cổng: ping theo bảng nào chỉ được ra cổng của bảng đó (trừ gói nền check-gateway).
+    for wan, other in ((1, 2), (2, 1)):
+        console.command(f'/routing rule add src-address={sources[0]}/32 dst-address={gateway}/32 '
+                        f'action=lookup-only-in-table table=rt_WAN{wan} comment="studio-wan-check"')
+        time.sleep(2)
+        before = [sent_packets(console, f'ether{n}') for n in (wan, other)]
+        console.command(f'/ping address={gateway} src-address={sources[0]} count=40 interval=100ms')
+        after = [sent_packets(console, f'ether{n}') for n in (wan, other)]
+        console.command('/routing rule remove [find where comment="studio-wan-check"]')
+        own, leaked = after[0] - before[0], after[1] - before[1]
+        if own < 40 or leaked >= 20:
+            raise AssertionError(f'rt_WAN{wan}: {own} packets on its port, {leaked} on the other port')
+
+    def active(table, distance):
+        return (f'[:len [/ip route find where routing-table={table} and dst-address=0.0.0.0/0 '
+                f'and active=yes and distance={distance}]] = 1')
+
+    # Rút dây một đường: bảng của nó chuyển sang đường còn lại, rồi trở về.
+    for wan, backup in ((1, 3), (2, 2)):
+        table = f'rt_WAN{wan}'
+        console.command(f'/interface ethernet disable ether{wan}')
+        console.check_eventually(active(table, backup), attempts=45)
+        console.check(f'[:len [/ip route find where comment="AUTO dhcp WAN{wan} {table}" and active=yes]] = 0')
+        console.check(active(f'rt_WAN{3 - wan}', 1))
+        console.command(f'/interface ethernet enable ether{wan}')
+        console.check_eventually(active(table, 1), attempts=45)
+
+    # Nhánh mất lease: chạy chính script đã cài với bound=0, chỉ route của WAN1 bị gỡ.
+    console.command(':local studioLost [:parse (":local bound 0; " . '
+                    '[/ip dhcp-client get [find where interface=ether1] script])]; $studioLost')
+    console.check('[:len [/ip route find where comment~"^AUTO dhcp WAN1 "]] = 0')
+    console.check('[:len [/ip route find where comment~"^AUTO dhcp WAN2 "]] = 3')
+    console.command('/ip dhcp-client disable [find where interface=ether1]')
+    console.command('/ip dhcp-client enable [find where interface=ether1]')
+    console.check_eventually(active('rt_WAN1', 1), attempts=45)
+    print('PASS RouterOS CHR samegw: two DHCP WANs with the same gateway and address stay on their own ports', flush=True)
+
+
+def run_setup(console, scratch):
+    """Router đã qua Bước 1, rồi nạp Bước 3 và 4 như ứng dụng."""
+    prepare_step1(console)
+    console.command('/system script add name=studio-step3 source="#"')
     marker = '[/system script get [find where name=studio-step3] comment] = "studio:{}:1:1:abc"'
     no_files = '[:len [/file find where name~"^studio-setup-"]] = 0'
     console.upload(ROOT / 'tests/chr/setup-runner.rsc', 'studio-runner.rsc')
@@ -367,7 +501,8 @@ def run_setup(console, scratch):
 
 def run(image, qemu, scratch, mode):
     ports = reserve_ports() if mode == 'recursive' else []
-    console = start_guest(image, qemu, scratch, mode, dict(zip((1, 2, 5), ports)))
+    console = start_guest(image, qemu, scratch, mode, dict(zip((1, 2, 5), ports)),
+                          same_wan=mode == 'samegw')
     upstream = None
     try:
         console.login()
@@ -376,6 +511,12 @@ def run(image, qemu, scratch, mode):
             prepare_upstream(upstream)
         if mode == 'setup':
             run_setup(console, scratch)
+            return
+        if mode == 'samegw':
+            run_samegw(console, scratch)
+            return
+        if mode == 'stages':
+            run_stages(console, scratch)
             return
         console.command('/ip dhcp-client remove [find]')
         console.upload(scratch / (mode + '.rsc'))
@@ -437,12 +578,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('image', type=Path)
     parser.add_argument('--qemu', default='qemu-system-x86_64')
-    parser.add_argument('--mode', choices=('pcc','failover','recursive','setup'))
+    parser.add_argument('--mode', choices=('pcc','failover','recursive','setup','stages','samegw'))
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='studio-chr-') as directory:
         scratch = Path(directory)
         subprocess.run(['node', ROOT / 'tests/chr/fixtures.cjs', directory], check=True)
-        for mode in ([args.mode] if args.mode else ['pcc', 'failover', 'recursive', 'setup']):
+        for mode in ([args.mode] if args.mode else ['pcc', 'failover', 'recursive', 'setup', 'stages', 'samegw']):
             run(args.image, args.qemu, scratch, mode)
 
 

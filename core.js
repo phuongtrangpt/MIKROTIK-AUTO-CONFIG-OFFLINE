@@ -199,7 +199,14 @@
     }
     if(!['pcc','failover'].includes(s.system.wanMode||'pcc'))errors.push('Chế độ WAN không hợp lệ.');
     if(s.wan.length>1&&s.system.wanMode!=='failover'&&pcc.total&&pcc.error>0.02)warnings.push('Tỷ lệ PCC chỉ gần đúng do giới hạn 24 phần; đường WAN có tốc độ rất nhỏ có thể nhận tỷ lệ kết nối cao hơn tỷ lệ băng thông.');
-    if(s.wan.length>1&&s.wan.some(w=>w.type==='dhcp')) warnings.push('Multi-WAN DHCP dùng default-route-tables của RouterOS v7 mới; nên cập nhật RouterOS lên bản v7 stable gần nhất và kiểm tra các route sau khi chạy.');
+    const dhcpWans=s.wan.filter(w=>w.type==='dhcp').length;
+    if(dhcpWans){
+      const common=['192.168.0.0/24','192.168.1.0/24'],net=parseCIDR(s.lan.gateway);
+      warnings.push('WAN DHCP: LAN của router phải khác dải mạng của modem, hay gặp nhất là '+common.join(' và ')+'.'
+        +(net&&common.some(x=>overlaps(net,parseCIDR(x)))?' LAN hiện tại '+net.subnet+' đang trùng dải này: đổi LAN của router, hoặc đổi dải trên modem.':''));
+    }
+    if(dhcpWans>1)warnings.push('WAN DHCP: các modem trùng gateway và trùng dải mạng với nhau (ví dụ đều là 192.168.1.1) vẫn được hỗ trợ, vì route của mỗi đường gắn với cổng của nó.');
+    if(dhcpWans&&allWanIPs.length)warnings.push('WAN DHCP: modem của đường DHCP phải khác dải mạng với WAN IP tĩnh ('+allWanIPs.map(x=>x.c.subnet).join(', ')+'); trùng dải giữa hai kiểu này chưa được hỗ trợ.');
     if(s.wan.length>1){if(s.system.wanMode!=='failover')warnings.push('PCC chia theo kết nối, không cộng băng thông cho một phiên tải đơn.');if(s.wan.some(w=>!w.probe))warnings.push('WAN bỏ trống IP giám sát chỉ kiểm tra trạng thái PPPoE hoặc gateway.');}
     if(!['all','custom'].includes(s.lan.portMode||'all'))errors.push('LAN: chế độ phân cổng không hợp lệ.');
     if(s.lan.portMode==='custom'){
@@ -352,6 +359,20 @@
       if(policyRoutes)wanInfo.forEach(x=>routes.push({table:x.table,distance:x.i===i?1:2+i}));
       const dhcp=w.type==='dhcp';
       const client='/ip dhcp-client add interface='+w.port+' use-peer-dns=no use-peer-ntp=no disabled=no';
+      if(dhcp&&!w.probe&&policyRoutes){
+        // Hai modem có thể cùng gateway: mỗi route phải gắn với cổng của nó (gateway%cổng), nên
+        // tự tạo route khi có lease thay cho add-default-route. setup_guard.rs dựng lại đúng chuỗi này.
+        const own='AUTO dhcp WAN'+(i+1)+' ';
+        const update=routes.map(({table,distance})=>{
+          const comment=q(own+table);
+          return ':set studioRoute [/ip route find where comment='+comment+']; '+
+            ':if ([:len $studioRoute] = 0) do={ /ip route add dst-address=0.0.0.0/0 gateway=$studioGw routing-table='+table+' distance='+distance+' check-gateway=ping comment='+comment+' } '+
+            'else={ /ip route set $studioRoute gateway=$studioGw }; ';
+        }).join('');
+        add(1,client+' add-default-route=no script='+q(':local studioRoute; :if ($bound = 1) do={ :local studioGw ($"gateway-address" . "%'+w.port+'"); '+
+          update+'} else={ /ip route remove [find where comment~'+q('^'+own)+'] }'));
+        return;
+      }
       if(dhcp&&!w.probe){
         add(1,client+' add-default-route=yes default-route-tables='+routes.map(x=>x.table+':'+x.distance).join(',')+' check-gateway=ping');
         return;
@@ -535,51 +556,136 @@
   }
   const commandLines=block=>block.script.split('\r\n').filter(line=>line&&!line.startsWith('#'));
   const joinPart=(title,lines)=>({title,script:lines.join('\r\n')+'\r\n'});
+  const isList=line=>line.startsWith('/ip firewall address-list add ');
+  const isStaticWanList=line=>isList(line)&&line.includes(' comment="Static WAN connected ');
+  const isFiltering=line=>line==='/interface bridge set bridge-LAN vlan-filtering=yes';
+  const stageLines=s=>createStageScripts(s).map(commandLines);
+  const setupWarnings=result=>result.warnings.filter(w=>!w.startsWith('Chỉ chạy trên RouterOS 7'));
+  // Bản sao của dự án với các mô-đun tùy chọn bị tắt.
+  function without(s,...modules) {
+    const c=copy(s);
+    if(modules.includes('vlan'))c.vlans=[];
+    if(modules.includes('ppp'))c.ppp.enabled=false;
+    if(modules.includes('qos'))c.qos.enabled=false;
+    return c;
+  }
+  function systemPart([system,,lan,,,firewall],lists) {
+    return joinPart('Hệ thống và Firewall',[
+      // api-ssl đã được Bước 1 giới hạn theo dải LAN: không đụng tới.
+      ...system.filter(line=>!line.startsWith('/ip service set api-ssl ')),
+      ...lan.filter(line=>/^\/(interface list member add|ip service set|tool mac-server|ip neighbor) /.test(line)),
+      ...lists,
+      ...firewall.filter(line=>!isList(line)&&!line.startsWith('/ip firewall mangle add '))
+    ]);
+  }
+  function wanParts([,wan,,,,firewall],entries,lists=[]) {
+    const parts=[joinPart('Đường Internet WAN',[...lists,...wan])];
+    const mangle=firewall.filter(line=>line.startsWith('/ip firewall mangle add '));
+    if(mangle.length){
+      const extra=bypassLines(entries);
+      const inbound=mangle.filter(line=>line.includes('comment="Inbound WAN')).length;
+      parts.push(joinPart('PCC/Failover và Bypass',[...extra.lists,...mangle.slice(0,inbound),...extra.mangle,...mangle.slice(inbound)]));
+    }
+    return parts;
+  }
+  // address-list có trong `blocks` mà cấu hình `known` chưa có.
+  function newLists(blocks,known) {
+    const seen=new Set(known[5].filter(isList));
+    return blocks[5].filter(line=>isList(line)&&!seen.has(line));
+  }
   // Router đã qua Bước 1 có sẵn bridge-LAN, IP, DHCP, api-ssl: chỉ lấy phần còn lại của
-  // createStageScripts (không sinh lại lệnh), chia theo Bước 3 và Bước 4.
+  // createStageScripts (không sinh lại lệnh), chia theo Bước 3 và Bước 4 (nạp gộp).
   function setupScripts(s, step) {
-    const base=copy(s);base.vlans=[];base.ppp.enabled=false;base.qos.enabled=false;
-    const source=step===4?s:base;
-    const result=validate(source);
-    const errors=[...result.errors],warnings=result.warnings.filter(w=>!w.startsWith('Chỉ chạy trên RouterOS 7'));
+    const base=without(s,'vlan','ppp','qos');
+    const result=validate(step===4?s:base);
+    const errors=[...result.errors],warnings=setupWarnings(result);
     const bypass=step===4?{entries:[],errors:[]}:parseBypass(s.bypass,s.wan.length);
     errors.push(...bypass.errors);
     if(errors.length)return {errors,warnings,parts:[]};
-    const isList=line=>line.startsWith('/ip firewall address-list add ');
-    const baseBlocks=createStageScripts(base).map(commandLines);
-    const parts=[];
-    if(step!==4){
-      const [system,wan,lan,,,firewall]=baseBlocks;
-      const rest=firewall.filter(line=>!isList(line));
-      const isMangle=line=>line.startsWith('/ip firewall mangle add ');
-      parts.push(joinPart('Hệ thống và Firewall',[
-        // api-ssl đã được Bước 1 giới hạn theo dải LAN: không đụng tới.
-        ...system.filter(line=>!line.startsWith('/ip service set api-ssl ')),
-        ...lan.filter(line=>/^\/(interface list member add|ip service set|tool mac-server|ip neighbor) /.test(line)),
-        ...firewall.filter(isList),
-        ...rest.filter(line=>!isMangle(line))
-      ]));
-      parts.push(joinPart('Đường Internet WAN',wan));
-      const mangle=rest.filter(isMangle);
-      if(mangle.length){
-        const extra=bypassLines(bypass.entries);
-        const inbound=mangle.filter(line=>line.includes('comment="Inbound WAN')).length;
-        parts.push(joinPart('PCC/Failover và Bypass',[...extra.lists,...mangle.slice(0,inbound),...extra.mangle,...mangle.slice(inbound)]));
-      }
-    } else {
-      const blocks=createStageScripts(s).map(commandLines);
-      const known=new Set(baseBlocks[5].filter(isList));
-      let lists=blocks[5].filter(line=>isList(line)&&!known.has(line));
-      const filtering=line=>line==='/interface bridge set bridge-LAN vlan-filtering=yes';
-      const add=(title,lines)=>{if(!lines.length)return;parts.push(joinPart(title,[...lists,...lines]));lists=[];};
-      add('VLAN',blocks[3].filter(line=>!filtering(line)));
-      add('PPPoE Server',blocks[4]);
-      add('QoS (PCQ)',blocks[6]);
-      // Bật lọc VLAN sau cùng.
-      add('Bật vlan-filtering',blocks[3].filter(filtering));
-      if(!parts.length)errors.push('Dự án không bật VLAN, PPPoE Server hay QoS: không có gì để cài ở Bước 4.');
+    const baseBlocks=stageLines(base);
+    if(step!==4)return {errors,warnings,parts:[systemPart(baseBlocks,baseBlocks[5].filter(isList)),...wanParts(baseBlocks,bypass.entries)]};
+    const parts=[],blocks=stageLines(s);
+    let lists=newLists(blocks,baseBlocks);
+    const add=(title,lines)=>{if(!lines.length)return;parts.push(joinPart(title,[...lists,...lines]));lists=[];};
+    add('VLAN',blocks[3].filter(line=>!isFiltering(line)));
+    add('PPPoE Server',blocks[4]);
+    add('QoS (PCQ)',blocks[6]);
+    // Bật lọc VLAN sau cùng.
+    add('Bật vlan-filtering',blocks[3].filter(isFiltering));
+    if(!parts.length)errors.push('Dự án không bật VLAN, PPPoE Server hay QoS: không có gì để cài ở Bước 4.');
+    return {errors,warnings,parts};
+  }
+  // Thay WAN bằng một WAN DHCP ở cổng giả, để phần hệ thống không phụ thuộc WAN của dự án.
+  function withoutWan(s) {
+    const c=copy(s);
+    if(Object.hasOwn(MODELS,c.meta.model)){
+      c.meta.customPorts=[...ports(s),'studio-wan'].join(' ');
+      c.meta.model='Tùy chỉnh';
     }
-    return {errors,warnings,parts:errors.length?[]:parts};
+    c.wan=[{...defaultState().wan[0],type:'dhcp',port:'studio-wan'}];
+    c.system.wanMode='pcc';
+    return c;
+  }
+  // Nạp theo từng trang: 31 hệ thống và firewall, 32 WAN, 41 VLAN, 42 PPPoE Server, 43 PCQ.
+  // Chỉ báo lỗi do chính mô-đun gây ra (so với cấu hình đã tắt mô-đun đó), cộng thêm lỗi ở
+  // phần khác nhưng có giá trị đi vào lệnh của mô-đun (`shared`).
+  function stageScripts(s, stage) {
+    const base=without(s,'vlan','ppp','qos'),vlanOnly=without(s,'ppp','qos');
+    const plan={
+      31:{on:withoutWan(base)},
+      32:{on:base,off:withoutWan(base),shared:/^(IP LAN|LAN:)/},
+      41:{on:vlanOnly,off:base,shared:/^(IP LAN|LAN:)/,missing:!s.vlans.length&&'Dự án chưa có VLAN nào.'},
+      42:{on:without(s,'qos'),off:s.ppp.mode==='vlan'?base:vlanOnly,shared:/^(IP LAN|LAN:|DNS )/,missing:!s.ppp.enabled&&'Dự án chưa bật PPPoE Server.'},
+      43:{on:s,off:without(s,'qos'),shared:/^(IP LAN|LAN:|PPPoE Server: network |VLAN \d+: thiếu gateway)/,missing:!s.qos.enabled&&'Dự án chưa bật chia băng thông PCQ.'}
+    }[stage];
+    if(!plan||plan.missing)return {errors:[plan?plan.missing:'Bước nạp không hợp lệ.'],warnings:[],parts:[]};
+    const result=validate(plan.on),off=plan.off?validate(plan.off):{errors:[],warnings:[]};
+    const errors=result.errors.filter(e=>!off.errors.includes(e)||plan.shared.test(e));
+    const warnings=setupWarnings(result).filter(w=>stage===31?!w.startsWith('WAN DHCP:'):stage===32||!off.warnings.includes(w));
+    // Hai trang nạp độc lập: VLAN chồng dải PPPoE Server của dự án thì chặn từ trang nào nạp trước.
+    if(stage===41&&s.ppp.enabled){
+      const alone=validate(without(s,'vlan','qos')).errors;
+      errors.push(...validate(without(s,'qos')).errors.filter(e=>e.startsWith('Chồng dải IP:')&&!alone.includes(e)&&!errors.includes(e)));
+    }
+    // Một WAN thì không có PCC: bỏ qua phần bypass còn lại trong dự án.
+    const bypass=parseBypass(stage===32&&s.wan.length>1?s.bypass:'',s.wan.length);
+    errors.push(...bypass.errors);
+    if(errors.length)return {errors,warnings,parts:[]};
+    const blocks=stageLines(plan.on);
+    const parts={
+      31:()=>[systemPart(blocks,blocks[5].filter(isList))],
+      32:()=>wanParts(blocks,bypass.entries,blocks[5].filter(isStaticWanList)),
+      41:()=>[joinPart('VLAN',[...newLists(blocks,stageLines(base)),...blocks[3].filter(line=>!isFiltering(line))]),
+        joinPart('Bật vlan-filtering',blocks[3].filter(isFiltering))],
+      42:()=>[joinPart('PPPoE Server',[...newLists(blocks,stageLines(vlanOnly)),...blocks[4]])],
+      43:()=>[joinPart('QoS (PCQ)',blocks[6])]
+    }[stage]();
+    return {errors,warnings,parts};
+  }
+  // Kịch bản WAN: chỉ là kiểu của từng đường, theo thứ tự WAN 1, 2, …
+  const WAN_PRESETS=[
+    ['pppoe'],['dhcp'],['static'],
+    ['pppoe','pppoe'],['pppoe','dhcp'],['dhcp','dhcp'],['pppoe','static'],['dhcp','static'],['static','static'],
+    ['pppoe','pppoe','pppoe'],['pppoe','pppoe','dhcp'],['pppoe','dhcp','dhcp'],['dhcp','dhcp','dhcp'],
+    ['pppoe','pppoe','pppoe','pppoe'],['pppoe','pppoe','pppoe','dhcp'],['pppoe','pppoe','dhcp','dhcp'],['pppoe','dhcp','dhcp','dhcp'],['dhcp','dhcp','dhcp','dhcp']
+  ].map(types=>({
+    id:types.join('+'),types,
+    label:types.length+' đường: '+[['pppoe','PPPoE'],['dhcp','DHCP'],['static','IP tĩnh']]
+      .map(([type,name])=>[types.filter(t=>t===type).length,name]).filter(([n])=>n)
+      .map(([n,name])=>(n>1?n+' ':'')+name).join(' + ')
+  }));
+  // Khớp không phụ thuộc thứ tự; tổ hợp không có sẵn thì trả chuỗi rỗng ("Tùy chỉnh").
+  function wanPreset(types) {
+    const key=list=>[...list].sort().join();
+    return WAN_PRESETS.find(p=>key(p.types)===key(types))?.id||'';
+  }
+  // Kiểu mới cho từng đường: đường đang đúng kiểu giữ nguyên chỗ, phần còn lại điền lần lượt.
+  function presetTypes(current, id) {
+    const preset=WAN_PRESETS.find(p=>p.id===id);if(!preset)return null;
+    const left=[...preset.types],kept=current.slice(0,left.length).map(type=>{
+      const at=left.indexOf(type);return at<0?'':left.splice(at,1)[0];
+    });
+    return preset.types.map((_,i)=>kept[i]||left.shift());
   }
   function renderStages(s){return createStageScripts(s);}
   function render(s){
@@ -594,5 +700,5 @@
     const active=stages.filter(x=>x.enabled);
     return {script:top.join('\r\n')+'\r\n'+active.map(x=>x.script).join('\r\n')+'# SCRIPT COMPLETE\r\n',stages,...validation};
   }
-  return {get VERSION(){return version();},STAGE_INFO,renderStages,MODELS,defaultState,ports,parseSpeed,computePcc,parseCIDR,ipToInt,intToIp,autoPool,parseUsers,parseBypass,setupScripts,validate,render,diagnostics,copy,q,getAlloc};
+  return {get VERSION(){return version();},STAGE_INFO,renderStages,MODELS,defaultState,ports,parseSpeed,computePcc,parseCIDR,ipToInt,intToIp,autoPool,parseUsers,parseBypass,setupScripts,stageScripts,WAN_PRESETS,wanPreset,presetTypes,validate,render,diagnostics,copy,q,getAlloc};
 });

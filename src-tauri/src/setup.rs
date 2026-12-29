@@ -45,12 +45,9 @@ pub async fn setup_state(auth: Auth) -> Result<RouterState, String> {
         let state = setup::state(&auth)?;
         // Tệp sót lại (ứng dụng bị đóng giữa lúc gửi) có thể chứa mật khẩu: xóa khi
         // không có lượt nạp nào đang chạy.
-        if [&state.step3, &state.step4, &state.step5]
-            .iter()
-            .all(|step| step.state != "running")
-        {
+        if !state.running() {
             if let Some(_guard) = lock(&FILES) {
-                let _ = setup::cleanup(&auth);
+                let _ = setup::cleanup(&auth, false);
             }
         }
         Ok(state)
@@ -99,12 +96,13 @@ pub async fn setup_verify(auth: Auth) -> Result<Vec<WanCheck>, String> {
     .await
 }
 
+/// `force`: người dùng đã xác nhận xóa dù router vẫn báo một bước đang chạy.
 #[tauri::command]
-pub async fn setup_cleanup(auth: Auth) -> Result<usize, String> {
+pub async fn setup_cleanup(auth: Auth, force: bool) -> Result<usize, String> {
     blocking(move || {
         let _guard = lock(&APPLYING).ok_or("Đang cài đặt, chưa xóa tệp tạm được.")?;
         let _files = wait(&FILES);
-        setup::cleanup(&auth)
+        setup::cleanup(&auth, force)
     })
     .await
 }
