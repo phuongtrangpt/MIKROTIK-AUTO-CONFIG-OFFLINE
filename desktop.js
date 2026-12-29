@@ -1,7 +1,7 @@
 'use strict';
 
 window.MTDesktop = {
-  start({projectSnapshot, loadProject, toast, download, copyScript, state, setWireGuard, setLan, setBypass, setPorts, redact, currentPage, leavePage, openPage}) {
+  start({projectSnapshot, loadProject, toast, download, copyScript, state, setWireGuard, setLan, setBypass, setPorts, setRouter, redact, currentPage, leavePage, openPage}) {
     const byId = id => document.getElementById(id);
     const button = (id, label) => {
       const item = document.createElement('button');
@@ -1190,7 +1190,7 @@ window.MTDesktop = {
     // Phiên cũ đã đứt theo router: bỏ mật khẩu trong bộ nhớ và yêu cầu nhập lại.
     function askLogin({auth: {password, ...login}, mac: routerMac}) {
       modeRun++;
-      forget();
+      forget(true);
       mode = {auth: login, mac: routerMac};
       setModePhase(3, 'Đã dò thấy router sau khi khởi động lại.');
       byId('studioModeUser').value = login.username;
@@ -1298,7 +1298,9 @@ window.MTDesktop = {
     let stageNote;
     let stageDom;
     const stageProject = router => setup.projectFor(state(), router);
-    function forget() {
+    // `keepRouter`: vẫn là router đó, chỉ đăng nhập lại sau khi khởi động lại.
+    function forget(keepRouter) {
+      if (keepRouter !== true) setRouter?.();
       session = undefined;
       mac = undefined;
       lanJob = undefined;
@@ -1672,6 +1674,7 @@ window.MTDesktop = {
     function enterWizard(router, auth, report, installed) {
       forget();
       mac = {router, auth, ports: report.ports, hardware: report.hardware};
+      setRouter?.({board: report.board || router.board, version: report.version, ports: report.ports.filter(setup.validPort)});
       dialog.close();
       if (!installed) adoptPorts();
       openPage?.(2);

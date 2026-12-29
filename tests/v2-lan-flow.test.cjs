@@ -437,3 +437,14 @@ test('đóng hộp thoại khác sau khi đăng nhập không làm mất phiên 
   app.close();
   assert.equal(app.get('stageMain').textContent, 'Nạp LAN vào router');
 });
+
+test('đăng nhập xong thì Bước 1 hiện model đã nhận diện, không bắt chọn lại', async () => {
+  const {app} = open();
+  await toLogin(app);
+  await login(app);
+  assert.match(app.html(), /Đã nhận diện RB951Ui-2HnD/);
+  assert.match(app.get('summaryPanel').innerHTML, /RB951Ui-2HnD/);
+  // Tự sửa danh sách cổng khác với router thì trở lại ô chọn thường.
+  app.set('meta.customPorts', 'ether1 ether2');
+  assert.doesNotMatch(app.html(), /Đã nhận diện/);
+});

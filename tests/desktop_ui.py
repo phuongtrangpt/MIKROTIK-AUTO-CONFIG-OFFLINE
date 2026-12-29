@@ -148,6 +148,8 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         page.locator('.studio-dialog').wait_for(state='hidden')
         assert page.locator('#pageTitle').inner_text()=='Mạng LAN & DHCP'
         assert page.locator('[data-path="meta.customPorts"]').input_value()=='ether1 ether2 ether3 ether4 ether5'
+        assert 'Đã nhận diện RB951Ui-2HnD' in page.locator('.router-found').inner_text()
+        assert not page.locator('[data-path="meta.model"]').is_visible()
         checked=page.locator('[data-lanport]:checked').evaluate_all('boxes=>boxes.map(box=>box.dataset.lanport)')
         assert checked==['ether3','ether4','ether5'],checked
         shot('4-trang-lan')
