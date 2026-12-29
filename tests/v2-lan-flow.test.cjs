@@ -448,3 +448,15 @@ test('đăng nhập xong thì Bước 1 hiện model đã nhận diện, không 
   app.set('meta.customPorts', 'ether1 ether2');
   assert.doesNotMatch(app.html(), /Đã nhận diện/);
 });
+
+test('chọn "Tùy chỉnh" hay sửa danh sách cổng thì cổng WAN không bị bỏ trống', async () => {
+  const {app} = open();
+  await toLogin(app);
+  await login(app);
+  app.set('meta.model', 'hAP lite');
+  app.set('meta.customPorts', '');
+  app.set('meta.model', 'Tùy chỉnh');
+  assert.match(app.html(), /value="ether1 ether2 ether3 ether4"/);
+  app.set('meta.customPorts', 'sfp1 ether7 ether8');
+  assert.match(app.get('summaryPanel').innerHTML, /↳ sfp1.*↳ ether7/);
+});

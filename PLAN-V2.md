@@ -228,8 +228,8 @@ Thiết bị: hAP ac lite (RB952Ui-5ac2nD), RouterOS 7.17.2, máy tính cắm `e
 
 - Đạt trên hAP ac lite qua giao diện: tìm router, tiếp tục router đã qua Bước 1, Bước 3 với hai WAN PPPoE (ứng dụng báo ping được Internet trên mọi WAN).
 - Đã sửa: trạng thái từng bước dễ đọc hơn, có dòng "Việc tiếp theo", giải thích khi Bước 4 không có gì để cài, bỏ câu hỏi sao chép lệnh ở bản desktop.
-- **Lỗi chưa sửa:** chọn model "Tùy chỉnh" trước khi nhập danh sách cổng thì cổng WAN bị bỏ trống dù ô chọn vẫn hiện `ether1`.
-- **Lỗi chưa sửa:** đổi gateway LAN thì dòng gợi ý dải DHCP chưa cập nhật (chưa kiểm tra có ảnh hưởng cấu hình không).
+- Đã sửa (29/12/2026): chọn model "Tùy chỉnh" trước khi nhập danh sách cổng thì cổng WAN bị bỏ trống dù ô chọn vẫn hiện `ether1`.
+- Đã sửa (29/12/2026): đổi gateway LAN thì dòng gợi ý dải DHCP chưa cập nhật (chỉ sai phần hiển thị, dải nạp vào router vẫn tính theo gateway mới).
 - Chưa kiểm chứng: Bước 4, bắt tay WireGuard từ máy khách, chuyển đường khi rút một WAN, cài NetWatch lại lên router đã có CA.
 
 ### Nhận diện phần cứng

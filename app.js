@@ -112,9 +112,16 @@ function basicPage(){return (DESKTOP?hSection('Hệ thống và firewall','Nạp
  <h2 class="section-title">Bảo mật cơ bản</h2><p class="section-sub">Telnet, FTP, WebFig và API không mã hóa sẽ bị tắt; API-SSL và SSH (nếu bật) chỉ cho phép từ LAN. WinBox (TCP 8291) luôn mở, kể cả từ WAN.</p>
  <div style="display:grid;gap:10px">${toggle('Cho phép WinBox từ Internet','system.remoteWinbox','TCP 8291 luôn mở trên WAN dù bật hay tắt mục này; cần mật khẩu mạnh và RouterOS cập nhật. Ưu tiên VPN nếu có.')}${s.system.remoteWinbox?field('Danh sách nguồn WinBox','system.remoteWinboxSources','203.0.113.10/32, 198.51.100.0/24','Chỉ ghi vào address-list AUTO-WINBOX, chưa giới hạn truy cập cổng 8291.'):''}${toggle('Cho phép SSH','system.ssh','Mặc định tắt SSH; nếu bật, chỉ cho kết nối từ mạng LAN quản trị.')}${toggle('Tắt IPv6 (bắt buộc cho mẫu IPv4 hiện tại)','system.disableIPv6','Bản này chưa sinh firewall/routing IPv6; phải tắt IPv6 để tránh vô tình mở truy cập từ WAN.')}</div>
  <div class="callout warn" style="margin-top:17px">${DESKTOP?'Sau khi nạp trang này':'Sau khi chạy script'}, Winbox qua MAC chỉ còn cho LAN; hãy nối máy của anh vào cổng LAN untagged và đặt IP cùng dải LAN nếu cần.</div>`;}
+const poolHint=pool=>`Tự đề xuất theo gateway hiện tại: ${pool.start} – ${pool.end}. Không chứa địa chỉ của router.`;
+// Đổi tại chỗ, không vẽ lại trang: vẽ lại lúc rời ô nhập sẽ nuốt mất cú bấm nút kế tiếp.
+function refreshPoolHint(){
+ const hint=el('lanPoolHint'),pool=C.autoPool(C.parseCIDR(s.lan.gateway));if(!hint)return;
+ hint.textContent=poolHint(pool);
+ for(const key of ['start','end']){const input=el('stepContent').querySelector?.(`[data-path="lan.pool${key==='start'?'Start':'End'}"]`);if(input)input.placeholder=pool[key];}
+}
 function lanPage(){const lan=C.parseCIDR(s.lan.gateway),pool=C.autoPool(lan),a=C.getAlloc(s);return (DESKTOP?hSection('Dự án và thiết bị','Danh sách cổng đọc từ router đã đăng nhập. Chọn số đường WAN trước để các cổng đó không bị đưa vào LAN.')+`<div class="form-grid">${projectField()}${modelFields()}${wanCountField('Kiểu kết nối khai báo sau ở trang 03.')}</div><hr class="rule">`:'')+hSection('Bridge LAN & DHCP','Chọn tất cả cổng LAN hoặc tự chọn chính xác cổng nào được đưa vào bridge-LAN. Cổng không chọn để dành cho PPPoE Server hoặc mục đích khác.')+
  `<div class="soft-panel"><h3 class="subhead" style="margin:0 0 9px">Phân cổng Bridge LAN</h3>${select('Chọn cổng đưa vào Bridge LAN','lan.portMode',[['all','Tất cả cổng còn lại (trừ WAN và PPPoE riêng)'],['custom','Tự chọn cổng LAN']])}${s.lan.portMode==='custom'?`<div class="field" style="margin-top:15px"><label>Chọn cổng thuộc bridge-LAN</label><div class="port-grid">${a.available.map(v=>`<label class="port-check ${a.dedicated.includes(v)?'disabled':''}"><input type="checkbox" data-lanport="${esc(v)}" ${s.lan.selectedPorts.includes(v)?'checked':''} ${a.dedicated.includes(v)?'disabled':''}>${esc(v)}</label>`).join('')}</div><span class="hint">Cổng không chọn KHÔNG được thêm vào bridge-LAN. Có thể dành cho PPPoE Server riêng ở bước 5.</span></div>`:''}</div><div class="form-grid">${field('Địa chỉ Gateway LAN (CIDR) *','lan.gateway','192.168.1.1/24','IP đặt cho bridge-LAN. Không nhập network .0 mà nhập IP router.')}${select('DHCP Lease Time','lan.lease',[['1h','1 giờ'],['12h','12 giờ'],['1d','1 ngày'],['3d','3 ngày'],['7d','7 ngày']])}</div>${DESKTOP&&/^192\.168\.[01]\./.test(s.lan.gateway)?'<div class="callout warn" style="margin-top:12px">Nếu có WAN lấy DHCP từ modem: modem thường dùng 192.168.0.0/24 hoặc 192.168.1.0/24. Nên đặt LAN sang dải khác, ví dụ 192.168.88.1/24, ngay từ bước này vì LAN đã cài thì muốn đổi phải reset.</div>':''}<div style="margin-top:17px">${toggle('Bật DHCP Server cho LAN','lan.dhcp','Tự tạo IP Pool, DHCP Network và gateway cho client.')}</div>`+
- (s.lan.dhcp?`<div class="soft-panel"><h3 class="subhead" style="margin:0 0 12px">Dải DHCP cấp phát (để trống = tự chọn)</h3><div class="form-grid">${field('Pool Start','lan.poolStart',pool.start)}${field('Pool End','lan.poolEnd',pool.end)}</div><p class="hint">Tự đề xuất theo gateway hiện tại: ${esc(pool.start)} – ${esc(pool.end)}. Không chứa địa chỉ của router.</p></div>`:'')+
+ (s.lan.dhcp?`<div class="soft-panel"><h3 class="subhead" style="margin:0 0 12px">Dải DHCP cấp phát (để trống = tự chọn)</h3><div class="form-grid">${field('Pool Start','lan.poolStart',pool.start)}${field('Pool End','lan.poolEnd',pool.end)}</div><p class="hint" id="lanPoolHint">${esc(poolHint(pool))}</p></div>`:'')+
  `<hr class="rule">${toggle('Cho phép các mạng LAN/VLAN giao tiếp liên mạng','lan.interVlan','Mặc định chặn lưu lượng giữa các mạng khác subnet để phân tách an toàn.')}`+portsSummary();}
 function portChoices(v,i,kind){const a=C.getAlloc(s),selected=v[kind]||[];return `<div class="port-grid">${a.all.map(p=>{const disabled=!a.lanPorts.includes(p);return `<label class="port-check ${disabled?'disabled':''}"><input type="checkbox" data-vport="${i}|${kind}|${esc(p)}" ${selected.includes(p)?'checked':''} ${disabled?'disabled':''}>${esc(p)}</label>`;}).join('')}</div>`;}
 function vlanPage(){let html=hSection('VLAN Trunk / Access','VLAN có gateway và DHCP riêng hoặc loại PPPoE-only không gán IP trên interface VLAN.');
@@ -376,6 +383,7 @@ function eventChange(e){const t=e.target;if(t.id==='wanCount')return changeWanCo
  if(t.dataset.vport){const [i,kind,p]=t.dataset.vport.split('|'),arr=s.vlans[Number(i)][kind];if(t.checked){if(!arr.includes(p))arr.push(p);}else s.vlans[Number(i)][kind]=arr.filter(x=>x!==p);invalidateCopiedScripts();renderStep();return;}
  if(t.dataset.path){const path=t.dataset.path;let val=t.type==='checkbox'?t.checked:t.value;
  if(path==='wan.0.weight'||/\.weight$/.test(path)||/\.id$/.test(path))val=Number(val);
+ const oldPorts=path==='meta.model'?C.ports(s):[];
  set(path,val);
  if(path==='ppp.mode'||path==='lan.dhcp')s.ppp.sharedBridgeConfirmed=false;
  invalidateCopiedScripts();
@@ -386,13 +394,16 @@ function eventChange(e){const t=e.target;if(t.id==='wanCount')return changeWanCo
  }
  if(/^vlans\.\d+\.mode$/.test(path)){const v=s.vlans[Number(path.split('.')[1])];if(v.mode==='pppoe')v.dhcp=false;}
  if(path==='ppp.mode'&&val==='vlan'){const valid=s.vlans.filter(v=>v.mode==='pppoe');if(!valid.some(v=>String(v.id)===String(s.ppp.vlanId)))s.ppp.vlanId=valid.length?String(valid[0].id):'';}
- if(path==='meta.model')fitPorts();
+ // Sang "Tùy chỉnh" mà chưa có danh sách cổng thì lấy cổng của model trước để WAN không bị trống.
+ if(path==='meta.model'&&!C.ports(s).length)s.meta.customPorts=oldPorts.join(' ');
+ if(path==='meta.model'||(path==='meta.customPorts'&&C.ports(s).length)){fitPorts();return renderStep();}
  if(t.type==='checkbox'||t.tagName==='SELECT'||t.type==='number')renderStep();else updateSummary();
  }
 }
 function eventInput(e){const t=e.target;if(t.dataset.path&&t.type!=='checkbox'&&t.tagName!=='SELECT'){
  let val=t.value;if(/\.weight$/.test(t.dataset.path)||/\.id$/.test(t.dataset.path))val=Number(val);
  set(t.dataset.path,val);invalidateCopiedScripts();
+ if(t.dataset.path==='lan.gateway')refreshPoolHint();
  if(/^wan\.\d+\.vlanId$/.test(t.dataset.path)){
    const i=Number(t.dataset.path.split('.')[1]);s.wan[i].ispConfirmed=false;
    // Keep visible confirmation checkbox consistent with state as VLAN ID is edited.

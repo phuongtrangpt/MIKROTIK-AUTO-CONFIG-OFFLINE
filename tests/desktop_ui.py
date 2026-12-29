@@ -154,6 +154,8 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         assert checked==['ether3','ether4','ether5'],checked
         shot('4-trang-lan')
         page.locator('[data-path="lan.gateway"]').fill('192.168.10.1/24')
+        assert '192.168.10.' in page.locator('#lanPoolHint').inner_text()
+        assert page.locator('[data-path="lan.poolStart"]').get_attribute('placeholder').startswith('192.168.10.')
         page.locator('[data-path="lan.gateway"]').blur()
         assert page.locator('#stageMain').inner_text()=='Nạp LAN vào router'
         assert '192.168.10.' in page.locator('#stagePanel').inner_text()
