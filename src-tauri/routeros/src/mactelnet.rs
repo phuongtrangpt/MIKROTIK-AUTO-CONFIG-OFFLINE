@@ -35,6 +35,8 @@ const TERM_WIDTH: u8 = 5;
 const TERM_HEIGHT: u8 = 6;
 const END_AUTH: u8 = 9;
 
+const WRONG_PASSWORD: &str = "Sai tài khoản hoặc mật khẩu router.";
+
 pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy)]
@@ -354,7 +356,18 @@ pub struct Session {
 
 impl Session {
     /// Mở phiên, đăng nhập EC-SRP5 và chờ dấu nhắc lệnh.
+    ///
+    /// RouterOS 7.21.5 từ chối khoảng 1,4% lần đăng nhập dù mật khẩu đúng (7/500 lần trên
+    /// CHR, gói tin gửi và nhận đều nguyên vẹn; chưa rõ nguyên nhân). Khóa tạm mỗi phiên
+    /// một khác nên thử lại đúng một lần trước khi kết luận sai mật khẩu.
     pub fn login(target: Target, username: &str, password: &str) -> Result<Self> {
+        match Self::login_once(target, username, password) {
+            Err(error) if error == WRONG_PASSWORD => Self::login_once(target, username, password),
+            result => result,
+        }
+    }
+
+    fn login_once(target: Target, username: &str, password: &str) -> Result<Self> {
         let mut session = Self::open(target)?;
         let client = ClientKey::generate()?;
         let mut key = username.as_bytes().to_vec();
@@ -546,7 +559,7 @@ impl Session {
             match login_step(&text, license_answered) {
                 LoginStep::Ready => return Ok(()),
                 LoginStep::WrongPassword => {
-                    return Err("Sai tài khoản hoặc mật khẩu router.".into())
+                    return Err(WRONG_PASSWORD.into())
                 }
                 LoginStep::ChangePassword => return Err(
                     "Router đang hỏi đổi mật khẩu lần đầu: hãy đổi bằng WinBox rồi thử lại.".into(),
