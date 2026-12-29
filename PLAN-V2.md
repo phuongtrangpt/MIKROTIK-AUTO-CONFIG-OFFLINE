@@ -303,7 +303,7 @@ LAN phải đứng trước vì API-SSL cần nó; firewall nằm ở trang 02 n
 
 **Nhiều WAN DHCP trùng gateway** (ví dụ hai modem đều 192.168.1.1; cả bản web và desktop):
 
-- Từ 2 WAN trở lên, WAN DHCP không có IP giám sát dùng `add-default-route=no`. Script của DHCP Client tạo route mặc định `gateway=<gateway>%<cổng>` cho `main` và mọi `rt_WAN<n>`, giữ nguyên distance, comment `AUTO dhcp WAN<n> <bảng>`. Mất lease thì chỉ gỡ route của WAN đó. Một WAN DHCP giữ route động; WAN có IP giám sát vốn đã gắn cổng.
+- Từ 2 WAN trở lên, WAN DHCP không có IP giám sát dùng `add-default-route=no`. Script của DHCP Client tạo route mặc định `gateway=<gateway>%<cổng>` cho `main` và mọi `rt_WAN<n>`, distance đường chính là 1, các đường dự phòng đánh số liền nhau từ 2, comment `AUTO dhcp WAN<n> <bảng>`. Mất lease thì chỉ gỡ route của WAN đó. Một WAN DHCP giữ route động; WAN có IP giám sát vốn đã gắn cổng.
 - `setup_guard.rs` dựng lại nguyên văn script để so, không nhận biến thể nào khác.
 - `setup_verify` kiểm lần lượt từng WAN nên hai WAN cùng IP vẫn đúng. IP của WAN nằm trong dải `bridge-LAN` thì báo đổi dải LAN hoặc dải modem.
 - CHR `--mode samegw`: hai mạng ảo cùng gateway và cùng IP cấp; bắt buộc route `%cổng` ở từng bảng `active` (có báo cáo chưa xác nhận là bị inactive ở 7.23.2; CI đang dùng 7.21.5).

@@ -334,7 +334,11 @@ fn lease_script(wan: u8, port: &str, probe: Ipv4Addr) -> String {
 /// WAN thứ `wan` trong mọi bảng, gắn với cổng để hai modem trùng gateway không lẫn nhau.
 fn route_script(wan: u8, total: u8, port: &str) -> String {
     let tables = std::iter::once(("main".to_string(), wan)).chain((1..=total).map(|n| {
-        let distance = if n == wan { 1 } else { wan + 1 };
+        let distance = match wan.cmp(&n) {
+            std::cmp::Ordering::Equal => 1,
+            std::cmp::Ordering::Less => wan + 1,
+            std::cmp::Ordering::Greater => wan,
+        };
         (format!("rt_WAN{n}"), distance)
     }));
     let update: String = tables
@@ -902,7 +906,7 @@ impl Guard<'_> {
                     ("interface-list", Is("LAN")),
                     ("only-one", Is("yes")),
                 ],
-                &[("rate-limit", Text)],
+                &[("rate-limit", Text), ("insert-queue-before", Is("first"))],
                 &[],
             )?,
             "/ppp secret add" => shape(

@@ -71,7 +71,8 @@ test('nhiều WAN DHCP: route của từng đường gắn với cổng của n�
       assert.ok(script.includes('($"gateway-address" . "%ether' + (i + 1) + '")'));
       const routes = [...script.matchAll(/add dst-address=0\.0\.0\.0\/0 gateway=\$studioGw routing-table=(\S+) distance=(\d) check-gateway=ping comment="([^"]+)"/g)];
       assert.deepEqual(routes.map(m => [m[1], Number(m[2])]),
-        [['main', i + 1], ...Array.from({length: count}, (_, n) => ['rt_WAN' + (n + 1), n === i ? 1 : i + 2])]);
+        [['main', i + 1], ...Array.from({length: count}, (_, n) => ['rt_WAN' + (n + 1), n === i ? 1 : i < n ? i + 2 : i + 1])]);
+      if (count === 2) assert.ok(routes.every(m => Number(m[2]) <= 2), 'hai WAN chỉ dùng distance 1 và 2');
       assert.deepEqual(routes.map(m => m[3]), routes.map(m => 'AUTO dhcp WAN' + (i + 1) + ' ' + m[1]));
       // Mất lease chỉ gỡ route của chính WAN này.
       assert.ok(script.endsWith('else={ /ip route remove [find where comment~"^AUTO dhcp WAN' + (i + 1) + ' "] }'));

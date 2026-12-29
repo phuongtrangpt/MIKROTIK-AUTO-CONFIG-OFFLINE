@@ -74,7 +74,7 @@ test('mixed DHCP/static WANs use distinct fallback priorities', () => {
   assert.match(script,/routing-table=main distance=1 check-gateway=ping comment=\\"AUTO dhcp WAN1 main/);
   assert.match(script,/routing-table=rt_WAN1 distance=1 check-gateway=ping comment=\\"AUTO dhcp WAN1 rt_WAN1/);
   assert.match(script,/routing-table=rt_WAN2 distance=2 check-gateway=ping comment=\\"AUTO dhcp WAN1 rt_WAN2/);
-  assert.match(script,/gateway=172\.16\.2\.1@main routing-table=rt_WAN1 distance=3/);
+  assert.match(script,/gateway=172\.16\.2\.1@main routing-table=rt_WAN1 distance=2/);
   assert.match(script,/gateway=172\.16\.2\.1@main routing-table=rt_WAN2 distance=1/);
 });
 

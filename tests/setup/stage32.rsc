@@ -11,7 +11,7 @@
 /ip route add dst-address=0.0.0.0/0 gateway=1.1.1.1@main routing-table=rt_WAN2 distance=2 target-scope=11 check-gateway=ping comment="rt_WAN2 fallback WAN1"
 /ip dhcp-client add interface=ether2 use-peer-dns=no use-peer-ntp=no disabled=no add-default-route=no script=":local studioRoute [/ip route find where routing-table=main and comment=\"AUTO probe WAN2\"]; :if (\$bound = 1) do={ :local studioGw (\$\"gateway-address\" . \"%ether2\"); :if ([:len \$studioRoute] = 0) do={ /ip route add dst-address=9.9.9.9/32 routing-table=main scope=10 target-scope=10 comment=\"AUTO probe WAN2\" gateway=\$studioGw } else={ /ip route set \$studioRoute gateway=\$studioGw } } else={ /ip route remove [find where routing-table=main and comment=\"AUTO probe WAN2\"] }"
 /ip route add dst-address=0.0.0.0/0 gateway=9.9.9.9 routing-table=main distance=2 target-scope=11 check-gateway=ping comment="Main WAN2"
-/ip route add dst-address=0.0.0.0/0 gateway=9.9.9.9@main routing-table=rt_WAN1 distance=3 target-scope=11 check-gateway=ping comment="rt_WAN1 fallback WAN2"
+/ip route add dst-address=0.0.0.0/0 gateway=9.9.9.9@main routing-table=rt_WAN1 distance=2 target-scope=11 check-gateway=ping comment="rt_WAN1 fallback WAN2"
 /ip route add dst-address=0.0.0.0/0 gateway=9.9.9.9@main routing-table=rt_WAN2 distance=1 target-scope=11 check-gateway=ping comment="rt_WAN2 fallback WAN2"
 # === PCC/Failover và Bypass
 /ip firewall address-list add list=BYPASS-WAN2 address=192.168.1.50 comment="studio-bypass"

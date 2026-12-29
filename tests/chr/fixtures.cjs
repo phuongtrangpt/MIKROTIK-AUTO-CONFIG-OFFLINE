@@ -14,6 +14,7 @@ for (const mode of ['pcc', 'failover', 'recursive']) {
   if (mode === 'recursive') {
     config.wan[0].probe = '203.0.113.5';
     config.wan[1].probe = '198.51.100.7';
+    config.qos.enabled = true;
   }
   config.system.remoteWinbox = true;
   config.system.remoteWinboxSources = '10.16.1.2/32,10.16.2.2/32';

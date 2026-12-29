@@ -278,7 +278,7 @@
       }
     }
     if(s.qos.enabled){if(!/^\d+(?:[kKmMgG])$/.test(s.qos.upload)||!/^\d+(?:[kKmMgG])$/.test(s.qos.download)||Number(s.qos.upload.match(/^\d+/)?.[0])===0||Number(s.qos.download.match(/^\d+/)?.[0])===0)errors.push('PCQ: nhập tốc độ tổng dạng 100M và 500M, lớn hơn 0.');
-      if(s.ppp.enabled)warnings.push('PCQ tổng và PPPoE rate-limit động có thể tương tác; đo thực tế và hiệu chỉnh mức tối đa trên router.');
+      if(s.ppp.enabled)warnings.push('User PPPoE có gói tốc độ dùng queue riêng đứng trước PCQ, nên lưu lượng của họ không tính vào mức tổng PCQ.');
     }
     if(s.vlans.length)warnings.push('Khi bật bridge vlan-filtering, kết nối Winbox MAC có thể ngắt tạm. Cắm máy quản trị vào cổng LAN untagged: '+a.management.join(', ')+'.');
     warnings.push('Chỉ chạy trên RouterOS 7 đã reset No Default Configuration; giữ Safe Mode/backup và thử từ cổng LAN quản trị. Không chạy lại script trên router đã cấu hình.');
@@ -356,7 +356,8 @@
     });
     wanInfo.forEach(({w,i,ifname})=>{
       const routes=[{table:'main',distance:i+1}];
-      if(policyRoutes)wanInfo.forEach(x=>routes.push({table:x.table,distance:x.i===i?1:2+i}));
+      // Đường chính của bảng là 1, các đường dự phòng đánh số liền nhau từ 2 (setup_guard.rs dựng lại y hệt).
+      if(policyRoutes)wanInfo.forEach(x=>routes.push({table:x.table,distance:x.i===i?1:i<x.i?i+2:i+1}));
       const dhcp=w.type==='dhcp';
       const client='/ip dhcp-client add interface='+w.port+' use-peer-dns=no use-peer-ntp=no disabled=no';
       if(dhcp&&!w.probe&&policyRoutes){
@@ -455,7 +456,7 @@
       const rates=[...new Set(users.map(u=>u.rate))],map=new Map();
       rates.forEach((rate,i)=>{
         const name='PPPOE-PROFILE-'+(i+1);map.set(rate,name);
-        add(4,'/ppp profile add name='+name+' local-address='+p.gateway+' remote-address=pool-PPPoE dns-server='+s.system.dns1+','+s.system.dns2+' interface-list=LAN only-one=yes'+(rate?' rate-limit='+q(rate):''));
+        add(4,'/ppp profile add name='+name+' local-address='+p.gateway+' remote-address=pool-PPPoE dns-server='+s.system.dns1+','+s.system.dns2+' interface-list=LAN only-one=yes'+(rate?' rate-limit='+q(rate)+' insert-queue-before=first':''));
       });
       users.forEach(u=>add(4,'/ppp secret add name='+q(u.name)+' password='+q(u.password)+' profile='+map.get(u.rate)+' service=pppoe'));
       add(4,'/interface pppoe-server server add interface='+serverInterface+' service-name='+q(p.service)+' default-profile='+map.get(rates[0]||'')+' one-session-per-host=yes authentication=chap,mschap2 disabled=no');

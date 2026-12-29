@@ -477,6 +477,7 @@ fn refuses_unknown_abbreviated_or_repeated_parameters() {
         &[
             "/ip dhcp-server add name=d interface=vlan10 address-pool=p lease-time=1d disabled=no lease-script=\"/system reboot\"",
             "/ppp profile add name=p local-address=10.0.0.1 remote-address=pool-PPPoE dns-server=1.1.1.1 interface-list=LAN only-one=yes on-up=\"x\"",
+            "/ppp profile add name=p local-address=10.0.0.1 remote-address=pool-PPPoE dns-server=1.1.1.1 interface-list=LAN only-one=yes insert-queue-before=bottom",
             "/ip dhcp-server add name=d interface=bridge-LAN address-pool=p lease-time=1d disabled=no",
             "/interface vlan add name=x interface=ether3 vlan-id=5",
             "/ip address add address=10.0.0.1/24 interface=bridge-LAN",
@@ -772,8 +773,8 @@ const BOTH: [(&str, &str); 2] = [("rt_WAN1", "1"), ("rt_WAN2", "1")];
 #[test]
 fn step_three_passes_only_when_every_wan_pings_through_its_own_route() {
     assert!(verify(&router()).is_err());
-    // WAN2 chết: rt_WAN2 chỉ còn route dự phòng (distance 3).
-    let fake = installed(2, vec![("rt_WAN1", "1"), ("rt_WAN2", "3")]);
+    // WAN2 chết: rt_WAN2 chỉ còn route dự phòng (distance 2).
+    let fake = installed(2, vec![("rt_WAN1", "1"), ("rt_WAN2", "2")]);
     let checks = verify(&fake).unwrap();
     assert_eq!((checks[0].ok, checks[1].ok), (true, false));
     assert_eq!(fake.0.borrow().markers["studio-step3"], "studio:ok:3:3:x");

@@ -212,6 +212,42 @@ def prepare_upstream(upstream):
     upstream.check('[:len [/ip dhcp-server find where name=uplink and disabled=no]] = 1')
 
 
+def queue_bytes(console, where):
+    output = console.command(f':put ("BYTES=" . [/queue simple get [find where {where}] bytes])')
+    found = re.search(r'(?m)^\s*BYTES=(\d+)/(\d+)\s*$', output)
+    if not found:
+        raise AssertionError(output)
+    return int(found[1]) + int(found[2])
+
+
+def verify_subscriber_queue(console):
+    """Lưu lượng của user PPPoE phải vào queue riêng, không bị Auto-FairShare nhận trước.
+
+    Queue chung đã có sẵn trước khi user kết nối: đúng trường hợp queue động có thể bị xếp cuối.
+    """
+    def measure():
+        console.check_eventually('[:len [/queue simple find where dynamic=yes and name~"lab-user"]] = 1')
+        console.command('/queue simple reset-counters-all')
+        console.command('/ping address=[/ppp active get [find where name=lab-user] address] count=5 size=500')
+        time.sleep(2)
+        return queue_bytes(console, 'dynamic=yes and name~"lab-user"'), queue_bytes(console, 'name=Auto-FairShare')
+
+    own, shared = measure()
+    if own < 2500 or shared:
+        raise AssertionError(f'Subscriber queue: {own} bytes, Auto-FairShare: {shared} bytes')
+    # Đối chứng: xếp cuối như mặc định thì queue chung nhận mất, chứng tỏ phép đo phân biệt được.
+    console.command('/ppp profile set [find where name~"^PPPOE-PROFILE"] insert-queue-before=bottom')
+    console.command('/ppp active remove [find where name=lab-user]')
+    time.sleep(3)
+    console.check_eventually('[:len [/ppp active find where name=lab-user and service=pppoe]] = 1', attempts=45)
+    last_own, last_shared = measure()
+    print(f'Queue bytes (user/shared): first {own}/{shared}, bottom {last_own}/{last_shared}', flush=True)
+    if last_own or last_shared < 2500:
+        raise AssertionError('Control: Auto-FairShare should take the traffic when the subscriber queue is last')
+    console.command('/ppp profile set [find where name~"^PPPOE-PROFILE"] insert-queue-before=first')
+    print('PASS RouterOS CHR PPPoE subscriber queue is matched before the shared PCQ queue', flush=True)
+
+
 def verify_recursive(console, upstream, scratch):
     main_active = '[:len [/ip route find where dst-address=0.0.0.0/0 and routing-table=main and active=yes and distance={distance}]] = 1'
     console.check_eventually('[:len [/ip route find where dst-address=203.0.113.5/32 and comment="AUTO probe WAN1" and active=yes]] = 1')
@@ -231,6 +267,7 @@ def verify_recursive(console, upstream, scratch):
     upstream.command('/interface pppoe-client add name=pppoe-lab interface=ether3 user=lab-user password=lab-test disabled=no')
     console.check_eventually('[:len [/ppp active find where name=lab-user and service=pppoe]] = 1')
     print('PASS RouterOS CHR PPPoE subscriber authentication between two guests', flush=True)
+    verify_subscriber_queue(console)
 
     console.upload(scratch / 'wireguard-live.rsc', 'wireguard-live.rsc')
     console.import_fixture('wireguard-live.rsc')
@@ -434,7 +471,7 @@ def run_samegw(console, scratch):
                 f'and active=yes and distance={distance}]] = 1')
 
     # Rút dây một đường: bảng của nó chuyển sang đường còn lại, rồi trở về.
-    for wan, backup in ((1, 3), (2, 2)):
+    for wan, backup in ((1, 2), (2, 2)):
         table = f'rt_WAN{wan}'
         console.command(f'/interface ethernet disable ether{wan}')
         console.check_eventually(active(table, backup), attempts=45)
