@@ -52,6 +52,31 @@ class Tool:
         return output
 
 
+def repeated_logins(tool, tap, count, where):
+    """Đăng nhập đúng mật khẩu nhiều lần: lần nào bị từ chối là lỗi bắt tay, in gói tin của lần đó.
+
+    Router và mật khẩu ở đây chỉ dùng cho lab nên in gói tin là an toàn.
+    """
+    failed = 0
+    for attempt in range(1, count + 1):
+        with tempfile.NamedTemporaryFile(suffix='.pcap') as capture:
+            sniffer = subprocess.Popen(['sudo', '-n', 'tcpdump', '-i', tap, '-U', '-w', capture.name, 'udp', 'port', '20561'],
+                                       stderr=subprocess.PIPE, text=True)
+            sniffer.stderr.readline()
+            result = subprocess.run(tool.command('check'), env=tool.environment, capture_output=True, text=True, timeout=90)
+            if result.returncode:
+                failed += 1
+                time.sleep(0.5)
+            subprocess.run(['sudo', '-n', 'kill', str(sniffer.pid)], check=False)
+            sniffer.communicate(timeout=10)
+            if result.returncode:
+                packets = subprocess.run(['sudo', '-n', 'tcpdump', '-r', capture.name, '-tt', '-xx', '-c', '24'],
+                                         capture_output=True, text=True).stdout
+                print(f'--- {where}: lần {attempt}/{count} bị từ chối\n{result.stdout}{result.stderr}{packets}', flush=True)
+    print(f'{where}: {count - failed}/{count} lần đăng nhập đạt', flush=True)
+    return failed
+
+
 def power_cycle_for_device_mode(console, tool, setting, disk, qemu, tap):
     """Gửi yêu cầu device-mode qua MAC-Telnet rồi ngắt điện máy ảo để xác nhận."""
     process = subprocess.Popen(tool.command('device-mode', '--set', setting), env=tool.environment,
@@ -152,9 +177,13 @@ def main():
                 raise AssertionError('Mật khẩu sai phải bị báo là đăng nhập thất bại')
             print('PASS MAC-Telnet EC-SRP5 đăng nhập đúng và từ chối mật khẩu sai', flush=True)
 
+            refused_logins = repeated_logins(tool, args.tap, 30, 'router mới')
             tool.run('execute-test')
             tool.run('bridge-test', '--port', 'ether2')
             console.check('[:len [/interface bridge find where name=studio-spike]] = 0')
+            refused_logins += repeated_logins(tool, args.tap, 30, 'sau khi đổi bridge')
+            if refused_logins:
+                raise AssertionError(f'{refused_logins} lần đăng nhập đúng mật khẩu bị từ chối')
             print('PASS :execute chạy nền, đổi cổng đang kết nối mà vẫn vào lại được', flush=True)
 
             # Bước 1 thật chạy trên router mode=home, nơi scheduler bị tắt.

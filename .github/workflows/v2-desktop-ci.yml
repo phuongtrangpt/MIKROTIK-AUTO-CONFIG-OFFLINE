@@ -82,7 +82,7 @@ jobs:
       - name: Prepare isolated CHR lab
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y qemu-system-x86
+          sudo apt-get install --no-install-recommends -y qemu-system-x86 tcpdump
           zip_path="$RUNNER_TEMP/studio-chr-7.21.5.zip"
           checksum="dbb8f1739da73a68e5167fcbc731a5ba3d50f9d9b195731b96f96fcc58904580  $zip_path"
           if ! sha256sum --status --check <<< "$checksum"; then
@@ -111,9 +111,9 @@ jobs:
       - run: bash tests/api_tls.sh
       - run: pip install 'playwright>=1.56,<2'
       - run: node scripts/prepare-desktop.cjs
-      - run: python tests/desktop_ui.py --chromium "$(command -v google-chrome)" --screenshot "$RUNNER_TEMP/discovery-900x600.png"
+      - run: python tests/desktop_ui.py --chromium "$(command -v google-chrome)" --screenshot "$RUNNER_TEMP/screen.png"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-ui-screenshot
-          path: ${{ runner.temp }}/discovery-900x600.png
+          path: ${{ runner.temp }}/*.png
           if-no-files-found: error

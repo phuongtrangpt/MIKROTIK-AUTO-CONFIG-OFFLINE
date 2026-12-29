@@ -350,8 +350,12 @@ def run_stages(console, scratch):
         ('input', 'drop', 'Bootstrap block WAN management'),
         ('forward', 'drop', 'Default deny forward'),
     ):
-        console.check(f'[:len [/ip firewall filter find where chain={chain} and action={action} '
-                      f'and comment="{comment}" and disabled=no]] = 1')
+        # Đọc từng thuộc tính bằng `get`: `find where action=accept and ...` trả về rỗng dù rule có thật.
+        rule = f'[/ip firewall filter find where comment="{comment}"]'
+        console.check(f'[:len {rule}] = 1')
+        console.check(f'[/ip firewall filter get {rule} chain] = "{chain}"')
+        console.check(f'[/ip firewall filter get {rule} action] = "{action}"')
+        console.check(f'[/ip firewall filter get {rule} disabled] = false')
 
     install(32)
     console.check('[:len [/interface list member find where list=WAN]] = 2')
