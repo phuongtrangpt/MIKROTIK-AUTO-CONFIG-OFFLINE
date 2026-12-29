@@ -55,6 +55,10 @@ jobs:
           $signed = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)
           if ($signed.Count -ne 1) { throw 'Expected one signed NSIS installer.' }
           $setup = $signed[0]
+          # GitHub đổi dấu cách trong tên tệp thành dấu chấm; đổi trước để địa chỉ trong latest.json khớp.
+          $plain = $setup.Name -replace ' ', '.'
+          Rename-Item ($setup.FullName + '.sig') ($plain + '.sig')
+          $setup = Rename-Item $setup.FullName $plain -PassThru
           $signature = (Get-Content ($setup.FullName + '.sig') -Raw).Trim()
           if (-not $signature) { throw 'Missing updater signature.' }
           $published = gh release view $tag --json tagName,isPrerelease,assets 2>$null | ConvertFrom-Json

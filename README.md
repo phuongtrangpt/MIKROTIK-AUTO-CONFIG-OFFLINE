@@ -1,8 +1,8 @@
 # MikroTik Auto Config Studio — Offline (v1.5.0)
 
-## Desktop v2.0.0-alpha.4
+## Desktop v2.0.0-alpha.6
 
-Nhánh `develop/v2-tauri` xây dựng ứng dụng Windows bằng Tauri 2 và Rust. Bộ cài thử nghiệm nằm trong mục **Artifacts** của workflow [V2 desktop CI](https://github.com/phuongtrangpt/MIKROTIK-AUTO-CONFIG-OFFLINE/actions/workflows/v2-desktop-ci.yml). Trình hướng dẫn trên `index.html` vẫn chạy được offline trên trình duyệt. Các tính năng desktop xuất hiện trong bộ cài.
+Nhánh `develop/v2-tauri` xây dựng ứng dụng Windows bằng Tauri 2 và Rust. Tải bộ cài thử nghiệm ở [kênh v2-desktop-preview](https://github.com/phuongtrangpt/MIKROTIK-AUTO-CONFIG-OFFLINE/releases/tag/v2-desktop-preview). Trình hướng dẫn trên `index.html` vẫn chạy được offline trên trình duyệt. Các tính năng desktop xuất hiện trong bộ cài.
 
 - **Cài router mới** bắt đầu bằng màn **Kết nối router**: hướng dẫn reset No Default Configuration và đặt mật khẩu, tự dò router qua dây mạng, rồi đăng nhập. Đăng nhập xong mới nhập cấu hình; mỗi trang có nút nạp thẳng vào router.
 - **Dự án** lưu mẫu trên máy. Mẫu và tệp JSON bỏ mật khẩu WAN cùng danh sách tài khoản PPPoE. Tệp script .RSC chứa mật khẩu PPPoE mà RouterOS cần khi nhập lệnh.
