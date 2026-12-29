@@ -66,7 +66,7 @@ def repeated_logins(tool, tap, count, where):
                 raise AssertionError('tcpdump không chạy được')
         try:
             result = subprocess.run(tool.command('check'), env=tool.environment, capture_output=True, text=True, timeout=90)
-            time.sleep(0.3)
+            time.sleep(0.05)
         finally:
             subprocess.run(['sudo', '-n', 'pkill', '-x', 'tcpdump'], check=False)
         packets = sniffer.communicate(timeout=10)[0]
@@ -177,7 +177,7 @@ def main():
                 raise AssertionError('Mật khẩu sai phải bị báo là đăng nhập thất bại')
             print('PASS MAC-Telnet EC-SRP5 đăng nhập đúng và từ chối mật khẩu sai', flush=True)
 
-            refused_logins = repeated_logins(tool, args.tap, 30, 'router mới')
+            refused_logins = repeated_logins(tool, args.tap, 500, 'router mới')
             tool.run('execute-test')
             tool.run('bridge-test', '--port', 'ether2')
             console.check('[:len [/interface bridge find where name=studio-spike]] = 0')
