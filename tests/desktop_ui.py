@@ -19,13 +19,13 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         page.on('pageerror',lambda error:errors.append(str(error)))
         page.on('dialog',lambda dialog:dialog.accept())
         page.add_init_script("""window.__lan = {applied:false,wired:true,routers:1};
-          window.__lab = {ready:false,stages:{},steps:[]};
+          window.__lab = {ready:false,rebooting:false,mode:0,stages:{},steps:[]};
           const none = () => ({state:'none',part:0,total:0});
           window.__TAURI__ = {core:{invoke:async (cmd,args)=>{
           if(cmd==='update_available') return true;
           if(cmd==='discover_routers') return {warnings:[],adapters:window.__lan.wired ? [{name:'Ethernet',mac:'02:00:00:00:00:01',ip:'169.254.10.2',wired:true}] : [],
             routers:window.__lan.wired ? Array.from({length:window.__lan.routers},(_,i)=>({mac:'48:A9:8A:00:00:0'+(i+1),identity:i ? 'hEX' : '<b>RB951</b>',board:'RB951Ui-2HnD',version:'7.21.5 (long-term)',platform:'MikroTik',
-              port:'ether5',ip:null,uptime:5,adapter:'Ethernet',adapterMac:'02:00:00:00:00:01',wired:true})) : []};
+              port:'ether5',ip:null,uptime:window.__lab.uptime ?? 900,adapter:'Ethernet',adapterMac:'02:00:00:00:00:01',wired:true})) : []};
           if(cmd==='router_probe' && args.selection.mac==='48:A9:8A:00:00:01') return;
           if(cmd==='router_precheck' && args.password==='test-only-discovery-secret')
             return {identity:'OLD',version:'7.21.5',board:'RB951Ui-2HnD',versionOk:true,leftovers:[{label:'Bridge',count:1}],
@@ -39,6 +39,8 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
           if(cmd==='router_precheck' && args.password==='test-only-lan-secret')
             return {identity:'MikroTik',version:'7.21.5',board:'RB951Ui-2HnD',versionOk:true,leftovers:[],deviceMode:null,
               ports:['ether1','ether2','ether3','ether4','ether5']};
+          if(cmd==='setup_device_mode' && args.confirmed===true){ window.__lab.mode++; return new Promise(()=>{}); }
+          if(cmd==='setup_state' && window.__lab.rebooting) throw 'Không mở được TCP cổng 8729 (TimedOut).';
           if(cmd==='setup_state' && args.auth.caPem.includes('BEGIN CERTIFICATE')) return {identity:'MikroTik',version:'7.21.5',
             ports:['ether1','ether2','ether3','ether4','ether5'],bridgePorts:['ether3','ether4','ether5'],gateway:'192.168.10.1/24',step1Done:true,
             deviceMode:{mode:'home',fetch:window.__lab.ready,scheduler:window.__lab.ready},step3:none(),step4:none(),
@@ -158,22 +160,44 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(SimpleHTTPRequestHandler,direct
         shot('4-nap-lan')
         page.locator('#stageMain').click()
         page.wait_for_function("document.querySelector('#pageTitle').textContent==='Thiết bị & bảo mật'",timeout=15000)
+        # Router chưa bật device-mode: màn Bước 2 tự mở, chưa gửi lệnh nào.
+        page.locator('#studioModePhase1').wait_for(state='visible')
+        assert page.evaluate('window.__lab.mode')==0
+        dialog_fits()
+        shot('4-device-mode-chuan-bi')
+        page.keyboard.press('Escape')
         assert 'Hoàn tất Bước 1' in page.locator('#stageNote').inner_text()
         assert page.evaluate('window.__lan.request.wanPorts')==['ether1','ether2']
         assert page.evaluate('window.__lan.request.ports')==['ether3','ether4','ether5']
         assert page.evaluate('window.__lan.request.poolStart').startswith('192.168.10.')
         # Hộp thoại nạp: bước sau bị khóa tới khi bước trước xong; không tràn ở 900px.
-        page.locator('#stageMain').click()
+        page.locator('#stageDialog').click()
         page.wait_for_function("document.querySelector('#studioSetupState').textContent.includes('device-mode home')")
         assert page.locator('#studioDeviceMode').is_enabled()
         assert page.locator('#studioStep3').is_disabled() and page.locator('#studioStep4').is_disabled()
         assert page.locator('#studioSetupVpn').is_disabled() and page.locator('#studioNwInstall').is_disabled()
         dialog_fits()
         # Nạp từng trang ở cỡ cửa sổ tối thiểu: bật device-mode rồi hệ thống, WAN, VLAN bỏ qua, PCQ.
-        page.evaluate("window.__lab.ready=true")
-        page.locator('#studioSetupRefresh').click()
-        page.wait_for_function("document.querySelector('#studioSetupState').textContent.includes('fetch bật')")
-        page.locator('#studioSetupWizard').click()
+        page.locator('#studioDeviceMode').click()
+        page.locator('#studioModeStart').click()
+        page.locator('#studioModePhase2').wait_for(state='visible')
+        page.wait_for_function("document.querySelector('#studioModeLeft').textContent.startsWith('Còn')")
+        dialog_fits()
+        shot('4-device-mode-bam-nut')
+        page.evaluate("Object.assign(window.__lab,{rebooting:true})")
+        page.wait_for_function("document.querySelector('#studioModeStatus').textContent.includes('đang khởi động lại')",timeout=8000)
+        # Router trở lại: thời gian hoạt động nhỏ hơn quãng đã chờ thì xin đăng nhập lại.
+        page.evaluate("Object.assign(window.__lab,{ready:true,uptime:0})")
+        page.locator('#studioModeForm').wait_for(state='visible',timeout=12000)
+        assert page.evaluate('window.__lab.mode')==1
+        assert page.evaluate("document.activeElement.id")=='studioModePassword'
+        assert page.locator('#studioModeUser').input_value()=='admin' and page.locator('#studioModePassword').input_value()==''
+        dialog_fits()
+        shot('4-device-mode-dang-nhap')
+        page.evaluate("window.__lab.rebooting=false")
+        page.locator('#studioModePassword').fill('test-only-lan-secret')
+        page.locator('#studioModeLogin').click()
+        page.locator('.studio-dialog').wait_for(state='hidden')
         title=lambda text: page.wait_for_function("text=>document.querySelector('#pageTitle').textContent===text",arg=text)
         def panel_fits():
             assert page.evaluate("document.documentElement.scrollWidth<=900")

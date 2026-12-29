@@ -68,7 +68,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/MikroTik_Auto_Config_Studio
           cp index.html app.js core.js update.js style.css README.md README.txt CHANGELOG.txt CHAY_PHAN_MEM.bat CAP_NHAT_TU_DONG.bat CAP_NHAT_TU_DONG.ps1 dist/MikroTik_Auto_Config_Studio/
-          cp -r tests dist/MikroTik_Auto_Config_Studio/
+          cp -r assets tests dist/MikroTik_Auto_Config_Studio/
           (
             cd dist
             zip -q -r "MikroTik_Auto_Config_Studio_${{ steps.release.outputs.version }}_Windows_Offline.zip" MikroTik_Auto_Config_Studio

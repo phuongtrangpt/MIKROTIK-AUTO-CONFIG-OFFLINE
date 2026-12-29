@@ -9,7 +9,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Quy chuẩn giao diện Desktop (Tauri/Windows)
 
-- **Ngôn ngữ và phông:** mọi nhãn, thông báo và lỗi hiển thị bằng tiếng Việt có dấu. Dùng font stack sẵn có (`Segoe UI` trước). Không tải phông, script hay ảnh từ Internet.
+- **Ngôn ngữ và phông:** mọi nhãn, thông báo và lỗi hiển thị bằng tiếng Việt có dấu. Dùng ba biến phông trong `style.css`: `--display` (Chakra Petch, tiêu đề), `--body` (Be Vietnam Pro, nội dung), `--mono` (JetBrains Mono, IP/MAC/cổng/lệnh). Phông đóng gói sẵn trong `assets/fonts/`. Không tải phông, script hay ảnh từ Internet.
 - **Màu và chủ đề:** dùng biến CSS trong `style.css` (`--panel`, `--ink`, `--line`, `--primary`…). Thành phần mới phải đọc được ở cả giao diện sáng và tối (`data-theme="dark"`).
 - **Kích thước:** cửa sổ tối thiểu 900×600 (`tauri.conf.json`), nội dung không được tràn hay mất nút ở cỡ này.
 - **Thành phần:** tái sử dụng các class `btn`, `field`, `checkrow`, `studio-dialog`. Mỗi ô nhập có `label` liên kết; dòng trạng thái động có `role="status"`.
@@ -117,6 +117,7 @@ Adding or renaming a frontend file means updating each list that applies:
 - `index.html` script tags
 - `scripts/prepare-desktop.cjs` (desktop)
 - the `cp` line in `.github/workflows/publish-release.yml` (web ZIP)
+- fonts live in `assets/fonts/`; the desktop script and web ZIP copy the whole `assets` folder, but `$Files` below lists each file
 - `$Files` in `CAP_NHAT_TU_DONG.ps1` (in-place updater, which also covers the listed test files)
 
 Web version: `VERSION` in `core.js` (the release workflow greps for that exact line) and `#sideVer` in `index.html`.

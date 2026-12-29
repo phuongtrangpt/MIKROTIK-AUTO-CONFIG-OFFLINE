@@ -98,6 +98,35 @@ window.MTDesktop = {
         </form>
         </details>
       </section>
+      <section id="studioMode" hidden>
+        <h2>Bước 2: Bật device-mode</h2>
+        <ol class="phase-bar" aria-label="Các chặng bật device-mode"><li id="studioModeTab1">1 Chuẩn bị</li><li id="studioModeTab2">2 Bấm nút trên router</li><li id="studioModeTab3">3 Đăng nhập lại</li></ol>
+        <p id="studioModeStatus" class="callout" role="status"></p>
+        <div id="studioModePhase1">
+          <p>RouterOS chỉ cho bật fetch và scheduler khi có người bấm nút ngay trên router. Hãy đến cạnh router trước khi gửi lệnh.</p>
+          <ol class="phase-steps">
+            <li>Tìm nút <b>RESET</b> hoặc <b>MODE</b> trên thân router. Nút RESET thường lõm vào, cần que nhỏ để bấm.</li>
+            <li>Giữ nguyên dây mạng và dây nguồn, để router khởi động lại một lần (khoảng 1–2 phút).</li>
+          </ol>
+          <div class="phase-actions"><button class="btn btn-primary" id="studioModeStart" type="button">Tôi đang ở cạnh router, gửi lệnh</button></div>
+        </div>
+        <div id="studioModePhase2" hidden>
+          <div class="mode-press"><span class="mode-button" aria-hidden="true"></span><div>
+            <h3 id="studioModeTitle" tabindex="-1">Bấm rồi thả nhanh nút RESET hoặc MODE trên router</h3>
+            <p>Bấm một lần, <b>không giữ nút</b>. Router sẽ tự khởi động lại.</p>
+            <p id="studioModeLeft" class="mode-left"></p>
+          </div></div>
+          <p class="hint">Không bấm được nút: rút dây nguồn rồi cắm lại, không giữ nút RESET khi cắm nguồn. Đừng khởi động lại bằng lệnh hay WinBox vì yêu cầu sẽ bị hủy.</p>
+        </div>
+        <form id="studioModeForm" hidden>
+          <p>Nhập lại tài khoản và mật khẩu router để tiếp tục cấu hình.</p>
+          <div class="studio-grid">
+            <div class="field"><label for="studioModeUser">Tài khoản RouterOS</label><input id="studioModeUser" required maxlength="64" autocomplete="off"></div>
+            <div class="field"><label for="studioModePassword">Mật khẩu RouterOS</label><input id="studioModePassword" type="password" maxlength="128" autocomplete="off"></div>
+          </div>
+          <div class="btn-row"><button class="btn btn-primary" id="studioModeLogin" type="submit">Đăng nhập và tiếp tục</button></div>
+        </form>
+      </section>
       <section id="studioSetup" hidden>
         <h2>Nạp cấu hình lên router</h2>
         <p id="studioSetupStatus" role="status"></p>
@@ -111,9 +140,8 @@ window.MTDesktop = {
           <button class="btn btn-outline btn-small" id="studioLanOpen" type="button">Mở quản trị qua API-SSL</button>
         </div>
         <h3>Bước 2: device-mode</h3>
-        <p class="hint">Bật fetch và scheduler. RouterOS bắt buộc xác nhận tại chỗ: bấm nhanh rồi thả nút reset/mode, hoặc ngắt nguồn điện rồi cấp lại, trong vòng 5 phút. Tối đa 3 lần thử.</p>
-        <button class="btn btn-primary" id="studioDeviceMode" type="button" disabled>Bật fetch và scheduler</button>
-        <p id="studioDeviceModeHelp" class="callout warn" role="alert" hidden>Xác nhận ngay trên router: bấm nhanh rồi thả nút reset/mode (không giữ), hoặc rút nguồn rồi cắm lại. Đừng khởi động lại bằng lệnh vì sẽ hủy yêu cầu.</p>
+        <p class="hint">Bật fetch và scheduler. RouterOS bắt buộc bấm nút trên router để xác nhận, rồi khởi động lại.</p>
+        <button class="btn btn-primary" id="studioDeviceMode" type="button" disabled>Bật device-mode</button>
         <details id="studioSetupBulk"><summary>Nạp gộp một lượt (Bước 3 và 4)</summary>
         <p class="hint">Cách thay thế cho việc nạp từng trang. Một router chỉ dùng một trong hai cách.</p>
         <h3>Bước 3: Hệ thống, WAN, NAT và Firewall</h3>
@@ -305,6 +333,7 @@ window.MTDesktop = {
       byId('studioWireGuard').hidden = section !== 'wireguard';
       byId('studioDiscovery').hidden = section !== 'discovery';
       byId('studioSetup').hidden = section !== 'setup';
+      byId('studioMode').hidden = section !== 'mode';
       if (section !== 'discovery') {
         stopScan();
         loginRun++;
@@ -695,14 +724,17 @@ window.MTDesktop = {
         probe();
       }
     }
-    function setPhase(next) {
-      phase = next;
+    function markPhase(prefix, next) {
       for (const number of [1, 2, 3]) {
-        const tab = byId('studioPhaseTab' + number);
+        const tab = byId(prefix + number);
         tab.className = number === next ? 'active' : number < next ? 'done' : '';
         if (number === next) tab.setAttribute('aria-current', 'step');
         else tab.removeAttribute('aria-current');
       }
+    }
+    function setPhase(next) {
+      phase = next;
+      markPhase('studioPhaseTab', next);
       byId('studioPhase1').hidden = next !== 1;
       byId('studioPhase2').hidden = next !== 2;
       byId('studioFound').hidden = next !== 3;
@@ -876,16 +908,17 @@ window.MTDesktop = {
       }
     }
     // LAN xong: đổi sang phiên API-SSL, đọc router rồi sang trang cần làm tiếp.
-    async function finishLan(verified, {auth, sent}) {
+    async function finishLan(verified, {router, auth, sent}) {
       const next = {gateway: verified.gateway, username: auth.username, password: auth.password, caPem: verified.caPem};
       mac = undefined;
       lanJob = undefined;
-      const reading = connectSession(next);
+      const reading = connectSession(next, router.mac);
       setLan(lanSetup.projectPatch(verified.gateway, sent));
       await reading;
       if (session?.auth !== next) return;
       if (currentPage?.() === 2) openWizard();
       sayStage(currentPage?.(), lanSetup.doneMessage(verified));
+      promptMode();
     }
     // Tới trang kế tiếp theo trạng thái router. Chưa đọc được thì sang trang ngay sau LAN.
     function openWizard() {
@@ -950,6 +983,7 @@ window.MTDesktop = {
         session = {auth, router};
         dialog.close();
         openWizard();
+        promptMode();
       } catch (error) {
         if (run === loginRun) setText('studioResumeStatus', String(error?.message || error));
       } finally {
@@ -1018,7 +1052,6 @@ window.MTDesktop = {
       setupBusy = false;
       nwProjects = [];
       vpnRecordId = undefined;
-      byId('studioDeviceModeHelp').hidden = true;
       byId('studioSetupVpnOpen').hidden = true;
       byId('studioNwPassword').value = '';
       setupStatus('');
@@ -1052,7 +1085,6 @@ window.MTDesktop = {
         message = [message, String(error)].filter(Boolean).join(' ');
       }
       setupBusy = false;
-      byId('studioDeviceModeHelp').hidden = true;
       setupStatus(message || '');
       renderSetup();
     }
@@ -1082,30 +1114,133 @@ window.MTDesktop = {
         : 'Xóa tệp tạm của ứng dụng trên router?')) return;
       return setupTask('Đang xóa tệp tạm…', async auth => 'Đã xóa ' + await invoke('setup_cleanup', {auth, force: Boolean(running)}) + ' tệp tạm.');
     };
+    // Bước 2: gửi lệnh device-mode, chờ KTV bấm nút, thấy router khởi động lại thì xin đăng nhập lại.
+    // `mode`: {auth, mac, sentAt, outcome, failure}; ở chặng 3 `auth` không còn mật khẩu.
+    const MODE_LOGIN_TRIES = 10;
+    let mode;
+    let modeRun = 0;
+    const sayMode = text => setText('studioModeStatus', text);
+    function setModePhase(next, text) {
+      markPhase('studioModeTab', next);
+      byId('studioModePhase1').hidden = next !== 1;
+      byId('studioModePhase2').hidden = next !== 2;
+      byId('studioModeForm').hidden = next !== 3;
+      sayMode(text);
+    }
+    function openMode(auth, routerMac) {
+      resetSetup();
+      const waiting = mode?.auth === auth && mode.sentAt;
+      if (!waiting) mode = {auth, mac: routerMac};
+      show('mode');
+      if (waiting) return watchMode();
+      setModePhase(1, 'Router chưa bật fetch và scheduler, cần bật trước khi nạp các trang sau.');
+    }
+    // Tự mở sau khi nạp LAN hoặc đăng nhập lại; không chen vào hộp thoại đang mở.
+    function promptMode() {
+      const router = session?.router;
+      if (router?.step1Done && router.deviceMode && !setup.deviceReady(router) && !dialog.open) openMode(session.auth, session.mac);
+    }
     byId('studioDeviceMode').onclick = () => {
-      if (!confirm('Gửi lệnh bật fetch và scheduler? Sau đó bạn phải xác nhận tại router trong 5 phút và router sẽ khởi động lại.')) return;
-      return setupTask('Đã gửi lệnh. Đang chờ xác nhận tại router…', async (auth, current) => {
-        byId('studioDeviceModeHelp').hidden = false;
-        let outcome;
-        let failure;
-        // Lệnh chỉ trả về khi router được xác nhận hoặc ngắt nguồn: theo dõi song song.
-        invoke('setup_device_mode', {auth, confirmed: true}).then(value => { outcome = value; }, error => { failure = String(error); });
-        const deadline = Date.now() + setup.DEVICE_MODE_MS;
-        while (current() && Date.now() < deadline) {
-          await pause(5000);
-          if (failure) return failure;
-          try {
-            const router = await invoke('setup_state', {auth});
-            if (!current()) return;
-            if (setup.deviceReady(router)) return 'Bước 2 hoàn tất: fetch và scheduler đã bật.';
-            setupStatus('Đang chờ xác nhận tại router…');
-          } catch {
-            if (current()) setupStatus('Đang chờ router khởi động lại…');
-          }
-          if (outcome === 'expired') break;
+      if (!setupAuth || setupBusy) return;
+      return openMode(setupAuth, session?.mac);
+    };
+    byId('studioModeStart').onclick = () => {
+      if (!mode?.auth || mode.sentAt) return;
+      const job = mode;
+      job.sentAt = Date.now();
+      // Lệnh chỉ trả về khi router được xác nhận, ngắt nguồn hoặc hết hạn: theo dõi song song.
+      invoke('setup_device_mode', {auth: job.auth, confirmed: true})
+        .then(value => { job.outcome = value; }, error => { job.failure = String(error?.message || error); });
+      const done = watchMode();
+      byId('studioModeTitle').focus();
+      return done;
+    };
+    async function watchMode() {
+      const run = ++modeRun;
+      const job = mode;
+      const {auth, sentAt} = job;
+      const again = text => {
+        mode = {auth, mac: job.mac};
+        setModePhase(1, text);
+      };
+      setModePhase(2, 'Đã gửi lệnh. Đang chờ bạn bấm nút trên router…');
+      while (run === modeRun) {
+        setText('studioModeLeft', setup.pressLeft(sentAt, Date.now()));
+        const [seen, router] = await Promise.all([
+          invoke('discover_routers').catch(() => null), invoke('setup_state', {auth}).catch(() => null)
+        ]);
+        if (run !== modeRun) return;
+        if (job.failure) return again(job.failure);
+        const ready = Boolean(router) && setup.deviceReady(router);
+        if (ready && job.outcome === 'ready') {
+          mode = undefined;
+          return resumeSetup({auth, router, mac: job.mac}, 'Device-mode đã bật sẵn.');
         }
-        return 'Chưa được xác nhận trong thời hạn. Đọc lại trạng thái rồi thử lại (tối đa 3 lần).';
-      });
+        if (ready || seen?.routers.some(item => setup.rebooted(item, {gateway: auth.gateway, mac: job.mac, sentAt}, Date.now()))) return askLogin(job);
+        // Còn đọc được router mà lệnh đã hết hạn thì chắc chắn chưa ai bấm nút.
+        if ((router && job.outcome === 'expired') || Date.now() - sentAt > setup.DEVICE_MODE_MS) {
+          return again(router ? 'Đã hết 5 phút mà chưa có ai bấm nút. Gửi lại lệnh khi sẵn sàng (tối đa 3 lần).'
+            : 'Chưa thấy router trở lại. Kiểm tra dây nguồn, dây mạng và cổng đang cắm rồi thử lại.');
+        }
+        sayMode(router ? 'Đã gửi lệnh. Đang chờ bạn bấm nút trên router…'
+          : 'Router đang khởi động lại, không rút dây. Ứng dụng đang tự dò, thường mất 1–2 phút.');
+        await pause(3000);
+      }
+    }
+    // Phiên cũ đã đứt theo router: bỏ mật khẩu trong bộ nhớ và yêu cầu nhập lại.
+    function askLogin({auth: {password, ...login}, mac: routerMac}) {
+      modeRun++;
+      forget();
+      mode = {auth: login, mac: routerMac};
+      setModePhase(3, 'Đã dò thấy router sau khi khởi động lại.');
+      byId('studioModeUser').value = login.username;
+      byId('studioModePassword').value = '';
+      byId('studioModeLogin').disabled = false;
+      byId('studioModePassword').focus();
+    }
+    function resumeSetup(next, text) {
+      session = next;
+      dialog.close();
+      openWizard();
+      sayStage(currentPage?.(), text);
+    }
+    byId('studioModeForm').onsubmit = async event => {
+      event.preventDefault();
+      if (!mode || byId('studioModeLogin').disabled) return;
+      const job = mode;
+      const auth = {...job.auth, username: byId('studioModeUser').value.trim(), password: byId('studioModePassword').value};
+      byId('studioModePassword').value = '';
+      byId('studioModeLogin').disabled = true;
+      const run = ++modeRun;
+      const fail = text => {
+        sayMode(text);
+        byId('studioModeLogin').disabled = false;
+        byId('studioModePassword').focus();
+      };
+      sayMode('Đang đăng nhập…');
+      // Router vừa bật có thể chưa mở API-SSL, máy tính có thể chưa có IP. Sai mật khẩu thì không thử lại.
+      for (let attempt = 1; ; attempt++) {
+        let router;
+        let failure;
+        try { router = await invoke('setup_state', {auth}); }
+        catch (error) { failure = String(error?.message || error); }
+        if (run !== modeRun) return;
+        if (router) {
+          if (!setup.deviceReady(router)) {
+            session = {auth, router, mac: job.mac};
+            mode = {auth, mac: job.mac};
+            drawStage();
+            setModePhase(1, 'Router đã khởi động lại nhưng fetch và scheduler vẫn tắt. Gửi lại lệnh rồi bấm nút trên router (tối đa 3 lần).');
+            return;
+          }
+          mode = undefined;
+          return resumeSetup({auth, router, mac: job.mac}, 'Bước 2 hoàn tất: device-mode đã bật. Tiếp tục cấu hình.');
+        }
+        if (/Đăng nhập RouterOS thất bại/.test(failure) || attempt === MODE_LOGIN_TRIES) return fail(failure);
+        sayMode('Router đang mở lại dịch vụ, thử lại lần ' + (attempt + 1) + '/' + MODE_LOGIN_TRIES + '…');
+        await pause(3000);
+        if (run !== modeRun) return;
+      }
     };
     // Gửi các phần và báo tiến trình đọc được từ router trong lúc chờ.
     async function sendParts(auth, step, parts, name, read, report, current) {
@@ -1169,6 +1304,7 @@ window.MTDesktop = {
       lanJob = undefined;
       lanRun++;
       stageRun++;
+      mode = undefined;
       stageBusy = false;
       stageNote = undefined;
       drawStage();
@@ -1242,7 +1378,7 @@ window.MTDesktop = {
       dom.cancel.hidden = !view.cancel;
       dom.recover.hidden = !view.recover;
       dom.reset.hidden = !view.recover;
-      dom.dialog.hidden = !session?.router?.step1Done || ['deviceMode', 'dialog'].includes(view.main?.action);
+      dom.dialog.hidden = !session?.router?.step1Done || view.main?.action === 'dialog';
       dom.main.hidden = !view.main;
       dom.main.textContent = view.main?.label || '';
       dom.ports.hidden = !view.ports;
@@ -1294,10 +1430,10 @@ window.MTDesktop = {
       return ok;
     }
     const readStage = () => stageTask(currentPage?.(), 'Đang đọc trạng thái router…', async () => '');
-    function connectSession(auth) {
+    function connectSession(auth, routerMac) {
       stageRun++;
       stageBusy = false;
-      session = {auth, router: undefined};
+      session = {auth, router: undefined, mac: routerMac};
       return readStage();
     }
     // PPPoE quay số và DHCP mất vài giây: thử lại trước khi kết luận.
@@ -1388,7 +1524,7 @@ window.MTDesktop = {
         lanApply: applyLan,
         lanRetry: watchLan,
         refresh: readStage,
-        deviceMode: () => { openSetupFromStage(); byId('studioDeviceMode').scrollIntoView?.({block: 'center'}); },
+        deviceMode: () => openMode(session.auth, session.mac),
         dialog: openSetupFromStage,
         apply: () => applyStage(view.page),
         verify: () => verifyStage(view.page),
@@ -1604,6 +1740,10 @@ window.MTDesktop = {
     dialog.addEventListener('close', () => {
       stopScan();
       loginRun++;
+      modeRun++;
+      // Đang chờ bấm nút thì giữ lại để mở ra xem tiếp; đang chờ đăng nhập thì bỏ.
+      if (!mode?.sentAt) mode = undefined;
+      byId('studioModePassword').value = '';
       resetSetup();
     });
     dialog.querySelector('.studio-close').addEventListener('submit', stopScan);

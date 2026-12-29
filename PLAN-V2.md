@@ -26,7 +26,7 @@ Lưu ý kỹ thuật:
 1. Đọc `/system/device-mode/print`. Đã có `fetch=yes` và `scheduler=yes` thì sang Bước 3.
 2. Chưa đạt: gửi `update fetch=yes scheduler=yes` **một lần**, hiện popup yêu cầu xác nhận vật lý.
 3. Xác nhận bằng cách **bấm nhanh rồi thả nút reset/mode**, hoặc **ngắt nguồn điện rồi cấp lại** (MikroTik không có nút nguồn). Khởi động lại bằng lệnh sẽ hủy yêu cầu.
-4. Chờ router khởi động lại, đăng nhập lại qua IP LAN, kiểm tra lần hai.
+4. Tự dò router (MNDP: đúng MAC hoặc IP gateway và thời gian hoạt động ngắn hơn quãng đã chờ; hoặc đọc được device-mode đã bật qua API-SSL). Thấy lại thì bỏ mật khẩu trong bộ nhớ, yêu cầu KTV nhập lại tài khoản và mật khẩu, rồi kiểm tra lần hai. Màn này tự mở sau khi nạp LAN. Chưa thử trên router thật.
 5. **Điều kiện qua bước:** `fetch=yes` và `scheduler=yes`.
 
 Thời hạn xác nhận mặc định 5 phút; tối đa 3 lần thử. Cần kiểm chứng lệnh `update` qua API; dự phòng là gửi qua MAC-Telnet.

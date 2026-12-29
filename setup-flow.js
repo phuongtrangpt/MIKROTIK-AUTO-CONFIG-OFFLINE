@@ -3,7 +3,20 @@
 // Logic thuần cho việc nạp cấu hình qua API-SSL (từng trang hoặc nạp gộp). Không đụng DOM, không gọi Rust.
 // Sinh lệnh: core.js (stageScripts, setupScripts). Kiểm tra điều kiện an toàn: studio_routeros::setup.
 (function (root) {
+  // Tổng thời gian chờ (gồm lúc khởi động lại) và hạn bấm nút của RouterOS.
   const DEVICE_MODE_MS = 420000;
+  const PRESS_MS = 300000;
+
+  // Router vừa khởi động lại sau khi gửi lệnh: thời gian hoạt động ngắn hơn quãng đã chờ.
+  // Bridge có thể đổi MAC sau khi khởi động lại nên nhận theo MAC hoặc IP gateway; chứng chỉ mới là bằng chứng khi đăng nhập.
+  function rebooted(router, {gateway, mac, sentAt}, now) {
+    const same = (mac && router.mac === mac) || (router.ip && router.ip === String(gateway).split('/')[0]);
+    return Boolean(same) && router.uptime + 5 < (now - sentAt) / 1000;
+  }
+  function pressLeft(sentAt, now) {
+    const seconds = Math.ceil((sentAt + PRESS_MS - now) / 1000);
+    return seconds > 0 ? 'Còn ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') + ' để bấm nút' : 'Đã hết 5 phút bấm nút';
+  }
 
   // Cùng quy tắc tên cổng với core.js. Tên có khoảng trắng hay ký tự lạ sẽ bị tách sai nên bỏ qua.
   const validPort = name => /^[A-Za-z][A-Za-z0-9_.-]{0,30}$/.test(name);
@@ -128,7 +141,7 @@
       if (progress.state === 'running') return view('running', '⏳ ' + text(progress), 'refresh', 'Đọc lại trạng thái');
       if (!started(own) && started(old)) return view('mixed', 'Router đang nạp dở theo cách gộp. Làm tiếp trong hộp thoại nạp.', 'dialog', 'Mở hộp thoại nạp');
     }
-    if (!deviceReady(router)) return view('deviceMode', 'Router chưa bật fetch và scheduler (device-mode). Cần bật một lần, có xác nhận tại router.', 'deviceMode', 'Bật device-mode');
+    if (!deviceReady(router)) return view('deviceMode', 'Router chưa bật fetch và scheduler (device-mode). Cần bật một lần: đứng cạnh router để bấm nút xác nhận.', 'deviceMode', 'Bật device-mode');
     if (page === 2) return view('done', '✅ LAN và API-SSL đã cài, gateway ' + (router.gateway || 'chưa rõ') + '.', ...next);
     if (page === 7) {
       return online(router)
@@ -185,7 +198,7 @@
   function nextAction(router) {
     if (!router.step1Done) return 'Làm Bước 1 (LAN, DHCP, API-SSL) ở màn "Tìm router".';
     const can = actions(router);
-    if (can.deviceMode) return 'Bấm "Bật fetch và scheduler" (Bước 2).';
+    if (can.deviceMode) return 'Bấm "Bật device-mode" (Bước 2), cần đứng cạnh router.';
     const running = runningModule(router);
     if (running) return 'Router đang chạy ' + running + '. Chờ router chạy xong rồi bấm "Đọc lại trạng thái".';
     const wizard = page => 'Bấm "Về trình hướng dẫn" để nạp trang ' + pageName(page) + '.';
@@ -246,7 +259,7 @@
 
   const checkText = checks => checks.map(check => 'WAN ' + check.wan + ': ' + check.message).join(' ');
 
-  const api = {STAGES, PAGES, pageName, pageDone, nextPage, wanPorts, runningModule, stageView, macView, validPort, portWarnings, loadWarnings, NETWATCH_MODELS, netwatchModel, needsCa, netwatchMessage, DEVICE_MODE_MS, projectFor, deviceReady, complete, actions, progressText, describe, nextAction, checkText};
+  const api = {STAGES, PAGES, pageName, pageDone, nextPage, wanPorts, runningModule, stageView, macView, validPort, portWarnings, loadWarnings, NETWATCH_MODELS, netwatchModel, needsCa, netwatchMessage, DEVICE_MODE_MS, rebooted, pressLeft, projectFor, deviceReady, complete, actions, progressText, describe, nextAction, checkText};
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.MTSetup = api;
 })(typeof window !== 'undefined' ? window : globalThis);
