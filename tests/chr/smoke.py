@@ -416,14 +416,18 @@ def run_samegw(console, scratch):
     for wan, other in ((1, 2), (2, 1)):
         console.command(f'/routing rule add src-address={sources[0]}/32 dst-address={gateway}/32 '
                         f'action=lookup-only-in-table table=rt_WAN{wan} comment="studio-wan-check"')
-        time.sleep(2)
+        time.sleep(3)
         before = [sent_packets(console, f'ether{n}') for n in (wan, other)]
-        console.command(f'/ping address={gateway} src-address={sources[0]} count=40 interval=100ms')
+        output = console.command(f'/ping address={gateway} src-address={sources[0]} count=40 interval=100ms')
+        received = max(map(int, re.findall(r'received=(\d+)', output)), default=0)
+        time.sleep(3)  # Bộ đếm cổng của RouterOS cập nhật trễ, đọc ngay sẽ thiếu các gói cuối.
         after = [sent_packets(console, f'ether{n}') for n in (wan, other)]
         console.command('/routing rule remove [find where comment="studio-wan-check"]')
         own, leaked = after[0] - before[0], after[1] - before[1]
-        if own < 40 or leaked >= 20:
-            raise AssertionError(f'rt_WAN{wan}: {own} packets on its port, {leaked} on the other port')
+        # Gói đầu có thể bị từ chối tại chỗ nên so với số trả lời thật, không so với 40.
+        if received < 38 or own < received or leaked >= 20:
+            raise AssertionError(f'rt_WAN{wan}: {received} replies, {own} packets on its port, {leaked} on the other port')
+        print(f'rt_WAN{wan}: {received} replies, {own} packets on its port, {leaked} on the other port', flush=True)
 
     def active(table, distance):
         return (f'[:len [/ip route find where routing-table={table} and dst-address=0.0.0.0/0 '

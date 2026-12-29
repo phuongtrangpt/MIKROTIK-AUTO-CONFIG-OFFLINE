@@ -59,20 +59,20 @@ def repeated_logins(tool, tap, count, where):
     """
     failed = 0
     for attempt in range(1, count + 1):
-        with tempfile.NamedTemporaryFile(suffix='.pcap') as capture:
-            sniffer = subprocess.Popen(['sudo', '-n', 'tcpdump', '-i', tap, '-U', '-w', capture.name, 'udp', 'port', '20561'],
-                                       stderr=subprocess.PIPE, text=True)
-            sniffer.stderr.readline()
+        sniffer = subprocess.Popen(['sudo', '-n', 'tcpdump', '-i', tap, '-l', '-n', '-tt', '-xx', 'udp', 'port', '20561'],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        while 'listening on' not in (line := sniffer.stdout.readline()):
+            if not line:
+                raise AssertionError('tcpdump không chạy được')
+        try:
             result = subprocess.run(tool.command('check'), env=tool.environment, capture_output=True, text=True, timeout=90)
-            if result.returncode:
-                failed += 1
-                time.sleep(0.5)
-            subprocess.run(['sudo', '-n', 'kill', str(sniffer.pid)], check=False)
-            sniffer.communicate(timeout=10)
-            if result.returncode:
-                packets = subprocess.run(['sudo', '-n', 'tcpdump', '-r', capture.name, '-tt', '-xx', '-c', '24'],
-                                         capture_output=True, text=True).stdout
-                print(f'--- {where}: lần {attempt}/{count} bị từ chối\n{result.stdout}{result.stderr}{packets}', flush=True)
+            time.sleep(0.3)
+        finally:
+            subprocess.run(['sudo', '-n', 'pkill', '-x', 'tcpdump'], check=False)
+        packets = sniffer.communicate(timeout=10)[0]
+        if result.returncode:
+            failed += 1
+            print(f'--- {where}: lần {attempt}/{count} bị từ chối\n{result.stdout}{result.stderr}{packets[:12000]}', flush=True)
     print(f'{where}: {count - failed}/{count} lần đăng nhập đạt', flush=True)
     return failed
 
